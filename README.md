@@ -148,6 +148,9 @@ python server.py
 
 ## Найденные особенности API
 
+Официальная документация API: https://api.lenzaos.com/doc
+(локальная копия swagger — `docs/lenza_api_swagger.yaml`).
+
 - `/user` и `/chat/get` возвращают `{created:[...]}`, не плоский массив.
 - Пагинация сообщений (`/message/{hash}/prev|next|current`) возвращает `{item:[...]}`.
 - `/user/by-login/` ждёт `login@domain`, не короткий логин.
