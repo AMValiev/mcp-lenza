@@ -1,0 +1,8 @@
+# Секреты: реальный конфиг с токеном не коммитим
+config.json
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
