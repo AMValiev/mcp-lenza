@@ -10,3 +10,8 @@ venv/
 # Кэши инструментов
 .pytest_cache/
 .ruff_cache/
+
+# Артефакты сборки (создаются при pip install -e .)
+*.egg-info/
+build/
+dist/
