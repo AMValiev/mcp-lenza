@@ -12,7 +12,7 @@ import time
 
 import requests
 
-from . import config
+from . import config, parsing
 
 log = logging.getLogger("lenza")
 
@@ -150,6 +150,84 @@ def put(path, body=None, params=None):
 
 def delete(path, params=None):
     return request("DELETE", path, params=params)
+
+
+# Потолок страницы у GET /message. Проверено на живом API: при limit > 30
+# сервер молча откатывается на свой default 15, ошибки не возвращая.
+MESSAGE_PAGE_MAX = 30
+
+
+def paginate_messages(chat_hash, want, before_ts=None, page_size=None):
+    """История чата с курсором по времени, глубина не ограничена одной страницей.
+
+    Раньше сообщения читались через `/message/{hash}/list`, который не
+    принимает limit и отдаёт ленту вокруг первого непрочитанного — потолок
+    был ~60 сообщений. `GET /message` даёт настоящую пагинацию.
+
+    Курсор `date` — секунды UTC, отбор строго «раньше». Из-за секундной
+    точности окно берётся с запасом на одну секунду, а дубли снимаются по
+    hash: иначе сообщение, попавшее на стык страниц внутри одной секунды,
+    терялось молча. Сообщения сверх page_size в пределах одной секунды
+    недостижимы — предел самого API.
+    """
+    page_size = clamp(page_size or MESSAGE_PAGE_MAX, MESSAGE_PAGE_MAX,
+                      MESSAGE_PAGE_MAX)
+    # запас в сутки: date в будущем допустим, так забираем и самые свежие
+    cursor = int(before_ts) if before_ts else int(time.time()) + 86400
+    seen, out = set(), []
+    # Страховка от разгона: на страницу нужен один запрос, плюс возможный
+    # повтор на стыке секунды. Всё сверх этого — признак того, что курсор
+    # не сходится, и лучше вернуть собранное, чем молотить API.
+    budget = -(-want // page_size) * 2 + 10
+
+    while len(out) < want and budget > 0:
+        budget -= 1
+        page = get("/message", {"subject_hash": chat_hash, "limit": page_size,
+                                "sort": "desc", "date": cursor})
+        items = [m for m in (page.get("item") if isinstance(page, dict) else page)
+                 or [] if isinstance(m, dict)]
+        if not items:
+            break
+
+        fresh = [m for m in items if m.get("hash") not in seen]
+        oldest_sec = min((to_seconds(parsing.raw_ts(m)) for m in items), default=0)
+        if not oldest_sec:
+            break
+
+        if fresh:
+            for m in fresh:
+                seen.add(m.get("hash"))
+                out.append(m)
+                if len(out) >= want:
+                    return out
+            # +1 секунда перекрытия, чтобы не потерять стык внутри секунды
+            next_cursor = oldest_sec + 1
+        else:
+            # Вся страница уже виденная — значит в этой секунде сообщений
+            # больше, чем вмещает страница, и остальные недостижимы:
+            # любое окно, включающее их, возвращает те же верхние.
+            log.warning("пагинация: в секунде %s сообщений больше %s, часть "
+                        "недостижима (предел API)", oldest_sec, page_size)
+            next_cursor = oldest_sec
+
+        if next_cursor >= cursor:
+            next_cursor = cursor - 1
+        cursor = next_cursor
+        if cursor <= 0:
+            break
+
+    return out
+
+
+def to_seconds(raw):
+    """Метку Lenza (сек/мс/мкс) приводит к секундам Unix."""
+    if not raw:
+        return 0
+    val = float(raw)
+    # порог 1e11 — секунды до 5138 года, всё выше это мс или мкс
+    while val > 1e11:
+        val /= 1000.0
+    return int(val)
 
 
 def clamp(value, default, maximum, minimum=1):

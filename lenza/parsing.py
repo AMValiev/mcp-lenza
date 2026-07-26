@@ -159,6 +159,12 @@ def slim_messages(items, limit=None):
     return out[:limit] if limit else out
 
 
+def newest_first_slim(items, limit=None):
+    """Сортировка уже облегчённых сообщений: время там ISO-строкой."""
+    ordered = sorted(items, key=lambda m: m.get("date") or "", reverse=True)
+    return ordered[:limit] if limit else ordered
+
+
 def newest_first(items, limit=None):
     """Сортировка по времени убыванием; limit применяется после сортировки."""
     ordered = sorted(as_dicts(items), key=raw_ts, reverse=True)

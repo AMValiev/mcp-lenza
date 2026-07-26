@@ -2,7 +2,7 @@
 
 
 from . import client, parsing
-from .app import all_chats, mcp, profile, resolve_login
+from .app import all_chats, mcp, profile, resolve_login, user_names
 
 # Потолки limit по спеке API. Превышение даёт HTTP 400, поэтому режем на клиенте.
 MAX_SEARCH = 50
@@ -10,6 +10,9 @@ MAX_SEARCH_IN_CHAT = 100
 MAX_ACTIVITY = 100
 MAX_ATTACHMENTS = 100
 MAX_PAGE = 30
+# Потолок выборки истории: страницы склеиваются пагинатором. Ограничение
+# нужно, чтобы случайный limit=100000 не выгребал чат сотнями запросов.
+MAX_HISTORY = 500
 
 CHAT_KINDS = ("all", "private", "group", "channel", "bot")
 ACTIVITY_TYPES = ("ALL", "MENTION", "THREAD", "REACTION", "APPLICATION")
@@ -45,7 +48,10 @@ def lenza_get_unread(only_mentions: bool = False, limit_per_chat: int = 3) -> li
     only_mentions=False — все непрочитанные чаты. True — ИСКЛЮЧАЕТ личные (private),
     оставляя только группы/каналы (это НЕ фильтр по @-упоминаниям; для упоминаний
     используй lenza_get_activity(activity_type="MENTION")).
+
     Возвращает по limit_per_chat последних сообщений каждого чата.
+    limit_per_chat=1 — быстрый обзор без запросов к истории: подходит, когда
+    нужно понять «где непрочитанное», а не читать переписку.
     """
     unread = parsing.as_dicts(client.get("/message/unread"))
     if not unread:
@@ -63,29 +69,61 @@ def lenza_get_unread(only_mentions: bool = False, limit_per_chat: int = 3) -> li
             continue
         targets.append((chat_hash, chat, chat_type, item))
 
+    if limit_per_chat <= 1:
+        return _unread_preview(targets)
+
     result = []
     for chat_hash, chat, chat_type, item in targets:
         try:
-            items = client.get(f"/message/{chat_hash}/list")
+            # ровно нужное число вместо ленты ~60 сообщений: payload на порядок меньше
+            items = client.paginate_messages(chat_hash, limit_per_chat)
         except client.LenzaAuthError:
             raise  # недействительный токен нельзя выдавать за «нет сообщений»
         except client.LenzaError as e:
             # часть чатов (bot_assistant, закрытая история) историю не отдаёт
-            result.append({
-                "chat_hash": chat_hash,
-                "chat_title": chat.get("title") or item.get("title") or "(личный чат)",
-                "type": chat_type or None,
-                "messages": [],
-                "error": str(e),
-            })
+            result.append({**_chat_head(chat_hash, chat, chat_type, item),
+                           "messages": [], "error": str(e)})
             continue
-        result.append({
-            "chat_hash": chat_hash,
-            "chat_title": chat.get("title") or item.get("title") or "(личный чат)",
-            "type": chat_type or None,
-            "messages": parsing.slim_messages(
-                parsing.newest_first(items, limit_per_chat)),
-        })
+        result.append({**_chat_head(chat_hash, chat, chat_type, item),
+                       "messages": parsing.slim_messages(items)})
+    return result
+
+
+def _chat_head(chat_hash, chat, chat_type, item):
+    return {
+        "chat_hash": chat_hash,
+        "chat_title": chat.get("title") or item.get("title") or "(личный чат)",
+        "type": chat_type or None,
+    }
+
+
+def _unread_preview(targets):
+    """Одно последнее сообщение на чат — без запроса на каждый чат.
+
+    Список чатов уже содержит последнее сообщение и всё равно кэшируется,
+    поэтому обзор непрочитанного обходится без обращений к истории: раньше
+    это стоило по запросу на каждый чат (~0.15 с каждый).
+
+    Сообщение здесь облегчённое: вместо объекта `user` только `user_hash`,
+    поэтому имя автора восстанавливается через кэш имён.
+    """
+    authors = {chat.get("message", {}).get("user_hash")
+               for _, chat, _, _ in targets
+               if isinstance(chat.get("message"), dict)}
+    names = user_names(authors)
+
+    result = []
+    for chat_hash, chat, chat_type, item in targets:
+        head = _chat_head(chat_hash, chat, chat_type, item)
+        last = chat.get("message")
+        if not isinstance(last, dict):
+            result.append({**head, "messages": []})
+            continue
+        slim = parsing.slim_messages([last])
+        if slim:
+            slim[0]["author"] = names.get(last.get("user_hash"))
+            slim[0]["author_hash"] = last.get("user_hash")
+        result.append({**head, "messages": slim})
     return result
 
 
@@ -120,15 +158,20 @@ def lenza_get_chat_info(chat_hash: str, include_users: bool = True) -> dict:
 
 
 @mcp.tool()
-def lenza_get_messages(chat_hash: str, limit: int = 20) -> list:
-    """Последние сообщения чата (текст, автор, дата, вложения, реакции), свежие сверху.
+def lenza_get_messages(chat_hash: str, limit: int = 20,
+                       before_ts: int | None = None) -> list:
+    """Сообщения чата: текст, автор, дата, вложения, реакции, тред. Свежие сверху.
 
-    Эндпоинт /list отдаёт ленту вокруг первого непрочитанного либо 30 последних,
-    поэтому реальный потолок — то, что вернул API (обычно ≤60). Для более
-    глубокой прокрутки используй lenza_get_messages_page с якорем.
+    limit не ограничен потолком страницы — сервер листается сам, так что
+    можно запросить и 500 сообщений. Глубина ограничена только историей чата.
+
+    before_ts — Unix-время в СЕКУНДАХ: вернуть только сообщения раньше этой
+    метки. Для продолжения выборки возьми поле date последнего полученного
+    сообщения и переведи в секунды. Без него — с самых свежих.
     """
-    items = client.get(f"/message/{chat_hash}/list")
-    return parsing.slim_messages(parsing.newest_first(items, limit))
+    want = client.clamp(limit, 20, MAX_HISTORY)
+    items = client.paginate_messages(chat_hash, want, before_ts=before_ts)
+    return parsing.slim_messages(parsing.newest_first(items, want))
 
 
 @mcp.tool()
@@ -287,13 +330,34 @@ def lenza_count_messages(chat_hash: str, from_ts: int, to_ts: int) -> dict:
 
 @mcp.tool()
 def lenza_get_last_messages_multi(chat_hashes: list[str]) -> list:
-    """Последние сообщения сразу по нескольким чатам (батч).
-    chat_hashes — список hash чатов. Для саммари 'по всем каналам'."""
-    if not chat_hashes:
+    """Последнее сообщение сразу по нескольким чатам, одним запросом.
+
+    chat_hashes — список hash чатов. Для саммари «что нового по всем каналам».
+    Пустой список — по всем видимым чатам.
+    """
+    params = {}
+    if chat_hashes:
+        # hash передаётся через запятую: при повторении параметра API
+        # учитывает только последнее значение и отдаёт один чат
+        params["hash"] = ",".join(chat_hashes)
+
+    data = client.get("/chat/last_messages", params)
+    if not isinstance(data, dict):
         return []
-    params = [("hash", h) for h in chat_hashes]
-    return parsing.as_list(client.request("GET", "/chat/last_messages",
-                                         params=params))
+
+    # ответ — {"<hash чата>": Сообщение | null}
+    pairs = [(h, m) for h, m in data.items() if isinstance(m, dict)]
+    names = user_names({m.get("user_hash") for _, m in pairs})
+
+    out = []
+    for chat_hash, message in pairs:
+        slim = parsing.slim_message(message)
+        # в батче приходит облегчённое сообщение: только user_hash
+        slim["author"] = names.get(message.get("user_hash"))
+        slim["author_hash"] = message.get("user_hash")
+        slim["chat_hash"] = chat_hash
+        out.append(slim)
+    return parsing.newest_first_slim(out)
 
 
 @mcp.tool()
@@ -303,12 +367,31 @@ def lenza_get_common_chats(user_hash: str) -> list:
 
 
 @mcp.tool()
-def lenza_get_online_status(user_hashes: list[str]) -> dict:
-    """Дата последнего онлайна пользователей (батч по списку hash)."""
-    if not user_hashes:
-        return {}
-    params = [("hash", h) for h in user_hashes]
-    return client.request("GET", "/user/online/last", params=params) or {}
+def lenza_get_online_status(user_hashes: list[str]) -> list:
+    """Когда пользователи были в сети последний раз (батч).
+
+    Пустой список — вся контактная книга. Возвращает имя, hash и время
+    последнего онлайна в ISO-формате.
+    """
+    params = {}
+    if user_hashes:
+        # по спеке explode: false — hash передаётся через запятую. При
+        # повторении параметра API возвращал только одного пользователя
+        params["hash"] = ",".join(user_hashes)
+
+    data = client.get("/user/online/last", params)
+    if not isinstance(data, dict):
+        return []
+
+    names = user_names(data.keys())
+    out = [{
+        "user_hash": h,
+        "name": names.get(h),
+        # значения приходят в секундах Unix
+        "last_online": parsing.ts_to_iso(ts * 1_000_000 if ts else None),
+    } for h, ts in data.items() if isinstance(ts, (int, float))]
+    out.sort(key=lambda x: x["last_online"] or "", reverse=True)
+    return out
 
 
 @mcp.tool()
