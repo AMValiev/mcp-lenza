@@ -11,6 +11,7 @@
   app         — экземпляр FastMCP и общие помощники
   tools_read  — инструменты чтения
   tools_write — инструменты записи
+  tools_files — загрузка, отправка и скачивание файлов
 """
 
 import logging
@@ -28,7 +29,7 @@ logging.basicConfig(
 )
 
 # Импорт регистрирует инструменты через декоратор @mcp.tool()
-from lenza import tools_read, tools_write  # noqa: E402,F401
+from lenza import tools_files, tools_read, tools_write  # noqa: E402,F401
 
 if __name__ == "__main__":
     config.require_token()  # падаем сразу, а не на первом запросе
