@@ -1,0 +1,36 @@
+[project]
+name = "mcp-lenza"
+version = "0.2.0"
+description = "MCP-сервер для мессенджера Lenza: чтение и запись сообщений"
+requires-python = ">=3.10"
+dependencies = [
+    "mcp==1.19.0",
+    "requests==2.32.3",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==8.3.4",
+    "ruff==0.8.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# live — тесты, обращающиеся к реальному API; запуск: pytest -m live
+markers = [
+    "live: требует реального токена и сети",
+]
+addopts = "-m 'not live' --strict-markers -q"
+
+[tool.ruff]
+line-length = 95
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+# isinstance(x, (int, float)) читается лучше, чем int | float
+ignore = ["UP038"]
+
+[tool.ruff.lint.per-file-ignores]
+# импорт модулей инструментов нужен для регистрации через декоратор
+"server.py" = ["E402", "F401"]

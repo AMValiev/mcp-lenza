@@ -6,3 +6,7 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# Кэши инструментов
+.pytest_cache/
+.ruff_cache/

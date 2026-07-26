@@ -1,0 +1,182 @@
+"""HTTP-слой: единая точка запросов к API Lenza.
+
+Особенности:
+  * retry с экспоненциальным backoff на 429 и 5xx (идемпотентные методы и POST,
+    который у Lenza не создаёт дублей при сетевом сбое до ответа);
+  * ошибки API (`{"errCode":..,"errMsg":..}`) и HTTP-ошибки разделены;
+  * не-JSON тело (HTML от прокси, пустой ответ) не роняет сервер трейсбеком.
+"""
+
+import logging
+import time
+
+import requests
+
+from . import config
+
+log = logging.getLogger("lenza")
+
+# Коды, при которых имеет смысл повторить запрос
+_RETRY_STATUS = {429, 500, 502, 503, 504}
+
+
+class LenzaError(RuntimeError):
+    """Ошибка обращения к API Lenza."""
+
+
+class LenzaAuthError(LenzaError):
+    """Токен недействителен или нет доступа (401/403)."""
+
+
+class LenzaNotFound(LenzaError):
+    """Объект не найден либо недоступен (404)."""
+
+
+_session = None
+
+
+def _get_session():
+    global _session
+    if _session is None:
+        _session = requests.Session()
+        _session.headers.update({
+            "token": config.require_token(),
+            "Accept": "application/json",
+        })
+    return _session
+
+
+def _parse_body(resp, method, path):
+    """Тело ответа как объект. Не-JSON превращаем в понятную ошибку, а не в трейсбек."""
+    if not resp.content:
+        return {}
+    try:
+        return resp.json()
+    except ValueError:
+        snippet = resp.text[:200].replace("\n", " ")
+        if resp.status_code != 200:
+            raise LenzaError(
+                f"HTTP {resp.status_code} [{method} {path}]: тело не JSON: {snippet}"
+            ) from None
+        raise LenzaError(
+            f"Ответ не JSON [{method} {path}]: {snippet}"
+        ) from None
+
+
+def _raise_for_payload(data, resp, method, path):
+    """Поднимает ошибку по телу/статусу. Учитывает, что errCode бывает равен 0."""
+    err_code = err_msg = None
+    if isinstance(data, dict) and "errCode" in data:
+        err_code = data.get("errCode")
+        err_msg = data.get("errMsg")
+    elif resp.status_code == 200:
+        return  # успех, тело может быть списком/строкой/числом
+
+    where = f"[{method} {path}]"
+    if err_code is None:
+        # Ошибка HTTP без структурированного тела (в т.ч. когда тело — список)
+        text = data if isinstance(data, (str, int, float)) else str(data)[:200]
+        msg = f"HTTP {resp.status_code} {where}: {text}"
+    else:
+        msg = f"{err_code} {where}: {err_msg}"
+
+    if resp.status_code in (401, 403):
+        raise LenzaAuthError(msg)
+    if resp.status_code == 404:
+        raise LenzaNotFound(msg)
+    raise LenzaError(msg)
+
+
+def request(method, path, *, params=None, json_body=None, data=None, files=None):
+    """Запрос к API. Возвращает содержимое поля `response` либо тело целиком.
+
+    Повторяет при 429/5xx и сетевых сбоях (config.RETRIES попыток).
+    """
+    url = f"{config.BASE_URL}{path}"
+    headers = {"Content-Type": "application/json"} if json_body is not None else {}
+    last_err = None
+
+    for attempt in range(config.RETRIES):
+        try:
+            resp = _get_session().request(
+                method, url, params=params, json=json_body, data=data,
+                files=files, headers=headers, timeout=config.TIMEOUT)
+        except requests.RequestException as e:
+            last_err = LenzaError(f"Сетевая ошибка [{method} {path}]: {e}")
+            if attempt + 1 < config.RETRIES:
+                delay = config.BACKOFF_BASE * (2 ** attempt)
+                log.warning("%s %s: %s, повтор через %.1fс", method, path, e, delay)
+                time.sleep(delay)
+                continue
+            raise last_err from e
+
+        if resp.status_code in _RETRY_STATUS and attempt + 1 < config.RETRIES:
+            delay = config.BACKOFF_BASE * (2 ** attempt)
+            retry_after = resp.headers.get("Retry-After")
+            if retry_after:
+                try:
+                    delay = max(delay, float(retry_after))
+                except ValueError:
+                    pass
+            log.warning("%s %s -> HTTP %s, повтор через %.1fс",
+                        method, path, resp.status_code, delay)
+            time.sleep(delay)
+            continue
+
+        body = _parse_body(resp, method, path)
+        _raise_for_payload(body, resp, method, path)
+        return body.get("response", body) if isinstance(body, dict) else body
+
+    raise last_err or LenzaError(f"Не удалось выполнить [{method} {path}]")
+
+
+def get(path, params=None):
+    return request("GET", path, params=params)
+
+
+def post(path, body=None):
+    return request("POST", path, json_body=body if body is not None else {})
+
+
+def patch(path, body=None):
+    return request("PATCH", path, json_body=body if body is not None else {})
+
+
+def put(path, body=None, params=None):
+    if body is None:
+        return request("PUT", path, params=params)
+    return request("PUT", path, json_body=body, params=params)
+
+
+def delete(path, params=None):
+    return request("DELETE", path, params=params)
+
+
+def clamp(value, default, maximum, minimum=1):
+    """Ограничивает limit рамками API. Дефекты вида HTTP 400 при limit>50."""
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, min(n, maximum))
+
+
+class TTLCache:
+    """Примитивный кэш с временем жизни. Один механизм для профиля и чатов."""
+
+    def __init__(self, ttl):
+        self.ttl = ttl
+        self._ts = 0.0
+        self._data = None
+
+    def get(self, loader, force=False):
+        now = time.monotonic()
+        if not force and self._data is not None and now - self._ts < self.ttl:
+            return self._data
+        self._data = loader()
+        self._ts = now
+        return self._data
+
+    def clear(self):
+        self._ts = 0.0
+        self._data = None
