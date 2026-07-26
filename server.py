@@ -29,7 +29,12 @@ logging.basicConfig(
 )
 
 # Импорт регистрирует инструменты через декоратор @mcp.tool()
-from lenza import tools_files, tools_read, tools_write  # noqa: E402,F401
+from lenza import (  # noqa: E402,F401
+    tools_files,
+    tools_messages,
+    tools_read,
+    tools_write,
+)
 
 if __name__ == "__main__":
     config.require_token()  # падаем сразу, а не на первом запросе

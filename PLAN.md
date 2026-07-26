@@ -146,7 +146,10 @@ mcp-lenza/
 - `lenza_archive_chat` / `lenza_get_chat_export`.
 
 Прочее:
-- `lenza_get_bookmarks`, `lenza_get_drafts`, `lenza_get_thread_count`.
+- ~~`lenza_get_bookmarks`~~ — **отменено**: сохранённых сообщений в API нет.
+  `/bookmark` оказался парсером превью ссылок («!Временный метод» по описанию
+  в спеке), а `/message/bookmark` не существует.
+- `lenza_get_drafts`, `lenza_get_thread_count`.
 
 Итог: 33 → примерно 55 инструментов.
 
