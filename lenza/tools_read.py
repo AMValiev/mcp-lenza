@@ -19,9 +19,10 @@ ACTIVITY_TYPES = ("ALL", "MENTION", "THREAD", "REACTION", "APPLICATION")
 
 
 def _slim_user(u):
+    # ключ name, а не nickname: во всех остальных выдачах человек назван так
     return {
         "hash": u.get("hash"),
-        "nickname": u.get("nickname"),
+        "name": u.get("nickname") or u.get("login"),
         "login": u.get("login"),
         "domain": u.get("domain"),
     }
