@@ -47,7 +47,7 @@ def _send(chat_hash, content, extra=None):
 @mcp.tool()
 def lenza_send_message(chat_hash: str, text: str,
                        attachment_hashes: list[str] | None = None,
-                       mentions: list[dict] | None = None) -> dict:
+                       mentions: list[dict] | str | None = None) -> dict:
     """Отправить сообщение в чат с разметкой HTML или Markdown.
 
     HTML: <b>жирный</b>, <i>курсив</i>, <u>подчёркнутый</u>, <s>зачёркнутый</s>,
@@ -56,8 +56,12 @@ def lenza_send_message(chat_hash: str, text: str,
     # заголовок, > цитата, [текст](https://url).
     Незнакомые угловые скобки (List<String>) остаются текстом как есть.
 
+    Голые URL становятся кликабельными сами — оборачивать не нужно.
+
     mentions — [{"user_hash": "<uuid>"|"all", "text": "@Имя"}]; метка ищется
-    в тексте, при отсутствии дописывается в конец.
+    в тексте, при отсутствии дописывается в конец. Метка должна совпадать с
+    текстом ЦЕЛИКОМ: при "@Арсен" в слове «@Арсена» хвост останется вне
+    упоминания. Принимается и JSON-строкой.
     """
     clean, content = parsing.build_content(chat_hash, text, mentions)
     extra = {"attachments": attachment_hashes} if attachment_hashes else None
@@ -110,8 +114,8 @@ def _list_items(style, text, start, length):
 
 @mcp.tool()
 def lenza_send_formatted_message(chat_hash: str, text: str,
-                                 styles: list[dict] | None = None,
-                                 mentions: list[dict] | None = None) -> dict:
+                                 styles: list[dict] | str | None = None,
+                                 mentions: list[dict] | str | None = None) -> dict:
     """Отправить сообщение с точным управлением форматированием.
 
     Текст берётся как есть, разметка НЕ парсится — позиции задаёшь сам.
@@ -124,14 +128,14 @@ def lenza_send_formatted_message(chat_hash: str, text: str,
     Позицию задавай через "target" — offset и length вычисляются сами,
     повторные вхождения одной подстроки берутся по порядку. Ручные
     "offset"/"length" — если target не найден.
+    styles и mentions принимаются и JSON-строкой.
     """
     # Экранирование делает content_json; здесь текст чистый, чтобы target
     # и offset считались по тем же символам, что видит клиент Lenza.
     text, entities = parsing.mention_entities(chat_hash, text, mentions)
     cursor = {}
-    for style in styles or []:
-        if isinstance(style, dict):
-            entities.append(_style_entity(text, style, cursor))
+    for style in parsing.normalize_dict_list(styles):
+        entities.append(_style_entity(text, style, cursor))
     return _send(chat_hash, parsing.content_json(text, entities))
 
 
@@ -181,7 +185,7 @@ def _thread_hash(message_hash):
 @mcp.tool()
 def lenza_reply_in_thread(message_hash: str, text: str,
                           send_to_chat: bool = False,
-                          mentions: list[dict] | None = None) -> dict:
+                          mentions: list[dict] | str | None = None) -> dict:
     """Ответить в треде: создаёт тред по сообщению (если его ещё нет) и пишет в него.
 
     send_to_chat=False (по умолчанию) — ответ только в треде; True — дублируется
@@ -215,7 +219,8 @@ def lenza_reply_message(chat_hash: str, message_hash: str, text: str) -> dict:
     content = {
         "text": text,
         "entities": [
-            {"type": parsing.PARAGRAPH, "offset": 0, "length": len(text)},
+            {"type": parsing.PARAGRAPH, "offset": 0,
+             "length": parsing.u16_len(text)},
             {
                 "type": "MessageReplyAsQuote",
                 "length": 0, "offset": 0, "multiline": False,

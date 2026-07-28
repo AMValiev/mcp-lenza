@@ -183,7 +183,11 @@ CODE = "MessageEntityCode"
 CODE_BLOCK = "MessageEntityCodeBlock"
 QUOTE = "MessageEntityBlockquote"
 HEADER = "MessageEntityHeader"
-LINK = "MessageEntityTextUrl"
+# Гиперссылка с текстом-якорем. TextUrl штатный клиент ставит только когда
+# видимый текст сам является URL (автолинк) — на якоре он не кликабелен,
+# ссылка отображалась обычным текстом.
+LINK = "MessageEntityUrl"
+AUTOLINK = "MessageEntityTextUrl"
 PARAGRAPH = "MessageParagraph"
 UNORDERED_LIST = "MessageUnorderedList"
 ORDERED_LIST = "MessageOrderedList"
@@ -227,6 +231,35 @@ def escape_angle(text):
 def unescape_angle(text):
     """Обратное преобразование — для чтения текста, пришедшего от API."""
     return text.replace("&lt;", "<").replace("&gt;", ">")
+
+
+def u16_len(text):
+    """Длина строки в UTF-16 code units — единицах, которыми мерит клиент Lenza.
+
+    Символы вне BMP (эмодзи 📌, 💼) занимают там 2 единицы вместо одного
+    code point в Python.
+    """
+    return len(text.encode("utf-16-le")) // 2
+
+
+def to_u16_offsets(text, entities):
+    """Пересчитывает offset/length сущностей из code points в UTF-16 units.
+
+    Штатный клиент Lenza (JS) применяет разметку к строке как к массиву
+    UTF-16: каждый эмодзи вне BMP перед сущностью сдвигал её на 1 символ,
+    а сдвиг на границу surrogate pair рвал эмодзи на «◆◆». Здесь и только
+    здесь смещения переводятся в единицы клиента — парсер продолжает
+    считать в привычных code points.
+    """
+    out = []
+    for e in entities:
+        o = int(e.get("offset", 0))
+        l = int(e.get("length", 0))
+        item = dict(e)
+        item["offset"] = u16_len(text[:o])
+        item["length"] = u16_len(text[o:o + l])
+        out.append(item)
+    return out
 
 
 def _code_block_entity(offset, snippet, lang):
@@ -279,8 +312,13 @@ class _Parser:
         self.entities.append(entity)
 
     def nested(self, src):
-        """Вложенная разметка (внутри ссылки, жирного, заголовка)."""
-        inner, sub = parse_markup(src)
+        """Вложенная разметка (внутри ссылки, жирного, заголовка).
+
+        Идёт через _Parser напрямую, БЕЗ автолинка: иначе URL внутри якоря
+        получал вторую entity поверх самой ссылки. Автолинк применяется один
+        раз к итоговому тексту в parse_markup.
+        """
+        inner, sub = _Parser().run(src)
         self.entities.extend(_shift(sub, self.length))
         return inner
 
@@ -311,8 +349,11 @@ class _Parser:
         elif g("ltext") is not None:
             start = self.length
             inner = self.nested(g("ltext"))
-            self.add({"type": LINK, "offset": start, "length": len(inner),
-                      "url": g("lurl"), "isBolder": False, "isNoPreview": False})
+            url = g("lurl")
+            # Якорь = сам URL -> автолинк (клиент рисует превью ссылки).
+            kind = AUTOLINK if inner.strip() == url else LINK
+            self.add({"type": kind, "offset": start, "length": len(inner),
+                      "url": url, "isBolder": False, "isNoPreview": False})
             self.emit(inner)
         elif g("tag") is not None:
             self.html_tag(m)
@@ -360,11 +401,73 @@ class _Parser:
             return
 
 
+_BARE_URL = re.compile(r"https?://[^\s<>\"'）)\]]+")
+
+
+def autolink(text, entities):
+    """Вешает MessageEntityTextUrl на голые URL в тексте.
+
+    Сервер Lenza НЕ автолинкует: штатный клиент сам ставит entity, иначе
+    ссылка остаётся некликабельным текстом. Участки, уже накрытые другой
+    entity со ссылкой, не трогаем — чтобы не дублировать разметку якоря.
+    """
+    # Участки со ссылкой уже размечены; код линковать нельзя — `curl https://…`
+    # должен остаться кодом.
+    taken = [(e["offset"], e["offset"] + e["length"]) for e in entities
+             if e.get("url") or e["type"] in (CODE, CODE_BLOCK)]
+    out = []
+    for m in _BARE_URL.finditer(text):
+        start, end = m.start(), m.end()
+        url = m.group(0).rstrip(".,;:!?»")
+        end = start + len(url)
+        if any(start < b and a < end for a, b in taken):
+            continue
+        out.append({"type": AUTOLINK, "offset": start, "length": len(url),
+                    "url": url, "isBolder": False, "isNoPreview": False})
+    return out
+
+
 def parse_markup(src):
     """Разметка -> (чистый текст, entities). Без обёртки-параграфа."""
     if not src:
         return "", []
-    return _Parser().run(src)
+    text, ents = _Parser().run(src)
+    ents.extend(autolink(text, ents))
+    ents.sort(key=lambda e: (e["offset"], -e["length"]))
+    return text, ents
+
+
+def normalize_dict_list(value):
+    """Приводит параметр-массив объектов к списку словарей.
+
+    MCP-клиенты нередко передают массив JSON-СТРОКОЙ, а не списком. Прежде
+    такие элементы молча отбрасывались: у mentions метка «@Имя» оставалась
+    обычным текстом, человек не получал уведомления и не понимал почему;
+    у styles так же терялось форматирование.
+    """
+    if not value:
+        return []
+    if isinstance(value, (str, bytes)):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return []
+    if isinstance(value, dict):
+        value = [value]
+    out = []
+    for item in value or []:
+        if isinstance(item, (str, bytes)):
+            try:
+                item = json.loads(item)
+            except ValueError:
+                continue
+        if isinstance(item, dict):
+            out.append(item)
+    return out
+
+
+# Историческое имя: mentions были первым местом, где вылез дефект.
+normalize_mentions = normalize_dict_list
 
 
 def mention_entities(chat_hash, text, mentions):
@@ -376,6 +479,7 @@ def mention_entities(chat_hash, text, mentions):
     Метку, которой нет в тексте, дописываем в конец.
     """
     entities = []
+    mentions = normalize_dict_list(mentions)
     if not mentions:
         return text, entities
 
@@ -431,8 +535,9 @@ def content_json(text, entities=None):
 
     Здесь и только здесь текст экранируется: серверный санитайзер иначе
     вырежет «<String>» прямо из JSON-строки и обрежет сообщение. Offset
-    при этом остаётся по ЧИСТОМУ тексту — клиент Lenza расшифровывает
-    сущности перед разметкой, и сдвинутые смещения красят лишние символы.
+    при этом считается по ЧИСТОМУ, неэкранированному тексту — клиент Lenza
+    расшифровывает сущности перед разметкой, — но переводится в UTF-16
+    units (см. to_u16_offsets), потому что именно в них мерит клиент.
 
     Параграф добавляется РОВНО здесь и один раз. Прежде его создавали и
     парсер, и эта функция — в каждом сообщении было две одинаковые entity.
@@ -440,6 +545,7 @@ def content_json(text, entities=None):
     ents = [{"type": PARAGRAPH, "offset": 0, "length": len(text)}]
     if entities:
         ents.extend(entities)
+    ents = to_u16_offsets(text, ents)
     return json.dumps({"text": escape_angle(text),
                        "entities": [_escape_entity_text(e) for e in ents],
                        "version": 2},

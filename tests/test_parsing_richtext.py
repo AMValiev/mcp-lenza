@@ -179,3 +179,88 @@ def test_content_escapes_code_block_lines():
              if e["type"] == parsing.CODE_BLOCK][0]
     assert block["lines"] == ["List&lt;String&gt; x;\n"]
     assert block["length"] == len("List<String> x;")
+
+
+def test_offsets_in_utf16_units():
+    """Дефект: эмодзи вне BMP сдвигал разметку — клиент мерит в UTF-16 units.
+
+    В «📌 » 1 code point, но 2 UTF-16 units, поэтому жирный начинался на
+    символ раньше, а на границе surrogate pair эмодзи рвался на «◆◆».
+    """
+    _, body = parsing.build_content("CH", "📌 **жир** 💼 [ссылка](https://ex.com)")
+    parsed = json.loads(body)
+    text = parsed["text"]
+    ents = {e["type"]: e for e in parsed["entities"]}
+
+    def u16_slice(e):
+        raw = text.encode("utf-16-le")
+        o, l = e["offset"], e["length"]
+        return raw[o * 2:(o + l) * 2].decode("utf-16-le")
+
+    assert u16_slice(ents[parsing.BOLD]) == "жир"
+    assert u16_slice(ents[parsing.LINK]) == "ссылка"
+    assert u16_slice(ents[parsing.PARAGRAPH]) == text
+
+
+def test_bare_url_autolinked():
+    """Дефект: сервер не автолинкует, голый URL оставался обычным текстом."""
+    _, ents = parsing.parse_markup("Сделка: https://b24.ru/crm/deal/238/")
+    link = [e for e in ents if e["type"] == parsing.AUTOLINK][0]
+    assert link["url"] == "https://b24.ru/crm/deal/238/"
+
+
+def test_autolink_strips_trailing_punctuation():
+    _, ents = parsing.parse_markup("см. https://ex.com/a, дальше")
+    assert [e["url"] for e in ents if e.get("url")] == ["https://ex.com/a"]
+
+
+def test_autolink_skips_anchor_range():
+    """Якорь уже накрыт entity — второй ссылки на тот же участок быть не должно."""
+    _, ents = parsing.parse_markup("[сделка](https://ex.com/238/)")
+    assert len([e for e in ents if e.get("url")]) == 1
+
+
+def test_autolink_no_duplicate_inside_markup():
+    """Дефект автолинка: nested() вызывал parse_markup, URL в якоре линковался дважды."""
+    for src in ("[https://ex.com](https://ex.com)", "**жир https://ex.com**",
+                "[см https://a.com](https://b.com)"):
+        _, ents = parsing.parse_markup(src)
+        assert len([e for e in ents if e.get("url")]) == 1, src
+
+
+def test_autolink_skips_code():
+    """URL в `коде` линковать нельзя — код должен остаться кодом."""
+    _, ents = parsing.parse_markup("`curl https://ex.com`")
+    assert not [e for e in ents if e.get("url")]
+
+
+def test_mentions_accept_json_string():
+    """Дефект: MCP-клиент передавал массив строкой, упоминание молча терялось."""
+    _, body = parsing.build_content(
+        "CH", "итог\n\n@Арсен",
+        '[{"user_hash": "u1", "text": "@Арсен"}]')
+    ments = [e for e in json.loads(body)["entities"] if e["type"] == "MENTION"]
+    assert len(ments) == 1 and ments[0]["id"] == "u1"
+
+
+def test_anchor_link_is_clickable_type():
+    """Дефект: якорь уходил как TextUrl и отображался обычным текстом."""
+    _, ents = parsing.parse_markup("[сделка](https://ex.com/238/)")
+    assert ents[0]["type"] == parsing.LINK == "MessageEntityUrl"
+
+
+def test_bare_url_stays_autolink():
+    """Якорь = сам URL: остаётся TextUrl, иначе клиент не рисует превью."""
+    _, ents = parsing.parse_markup("[https://ex.com](https://ex.com)")
+    assert ents[0]["type"] == parsing.AUTOLINK
+
+
+def test_mention_offset_after_emoji():
+    """Упоминание после эмодзи тегалось не целиком: «@Ар» синий, «сен» текст."""
+    _, body = parsing.build_content("CH", "📌 итог\n\n@Арсен",
+                                    [{"user_hash": "u1", "text": "@Арсен"}])
+    parsed = json.loads(body)
+    raw = parsed["text"].encode("utf-16-le")
+    m = [e for e in parsed["entities"] if e["type"] == "MENTION"][0]
+    o, l = m["offset"], m["length"]
+    assert raw[o * 2:(o + l) * 2].decode("utf-16-le") == "@Арсен"
