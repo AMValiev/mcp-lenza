@@ -7,6 +7,16 @@ quote-reply, упоминания), файлы, отложенные сообщ�
 
 ## Установка
 
+### Через AI-агента (Claude Code, OpenCode, Gemini)
+
+В репозитории есть пошаговая инструкция для агентов — [INSTALL-AGENT.md](INSTALL-AGENT.md).
+Достаточно сказать агенту: «установи mcp-lenza по инструкции
+https://github.com/AMValiev/mcp-lenza/blob/main/INSTALL-AGENT.md» — он сам
+склонирует репозиторий в папку своего клиента, поставит зависимости, выпустит
+токен и пропишет сервер в конфиг.
+
+### Вручную
+
 ```bash
 pip install -e .          # только запуск
 pip install -e ".[dev]"   # плюс pytest и ruff
