@@ -87,10 +87,13 @@ def _raise_for_payload(data, resp, method, path):
     raise LenzaError(msg)
 
 
-def request(method, path, *, params=None, json_body=None, data=None, files=None):
+def request(method, path, *, params=None, json_body=None, data=None,
+            files=None, raw=False):
     """Запрос к API. Возвращает содержимое поля `response` либо тело целиком.
 
     Повторяет при 429/5xx и сетевых сбоях (config.RETRIES попыток).
+    raw=True — вернуть тело текстом как есть (не-JSON ответы вроде CSV
+    экспорта задач); ошибки HTTP разбираются как обычно.
     """
     url = f"{config.BASE_URL}{path}"
     headers = {"Content-Type": "application/json"} if json_body is not None else {}
@@ -122,6 +125,12 @@ def request(method, path, *, params=None, json_body=None, data=None, files=None)
                         method, path, resp.status_code, delay)
             time.sleep(delay)
             continue
+
+        if raw:
+            if resp.status_code != 200:
+                body = _parse_body(resp, method, path)
+                _raise_for_payload(body, resp, method, path)
+            return resp.text
 
         body = _parse_body(resp, method, path)
         _raise_for_payload(body, resp, method, path)

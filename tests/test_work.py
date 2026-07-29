@@ -366,3 +366,97 @@ def test_attach_file_verbs(api):
     tools_work.lenza_work_attach_file(61425, "F1", "remove")
     assert ("POST", "/work/61425/file/F1", None) in calls
     assert ("DELETE", "/work/61425/file/F1", None) in calls
+
+
+# ---------- Write: проекты и события ----------
+
+
+def test_create_project(api):
+    calls, resp = api
+    resp[("POST", "/work.addProject")] = 777
+    out = tools_work.lenza_work_create_project(260352, "Новый проект")
+    assert calls[0][2] == {"space_id": 260352, "title": "Новый проект"}
+    assert out == {"id": 777}
+
+
+def test_copy_project_flags(api):
+    calls, _ = api
+    tools_work.lenza_work_copy_project(264932, with_tags=True,
+                                       with_statuses=True)
+    assert calls[0] == ("POST", "/work/project/264932/copy",
+                        {"tag": "true", "status": "true"})
+
+
+def test_set_user_access_warns_private(api):
+    calls, _ = api
+    out = tools_work.lenza_work_set_user_access(264932, "U1", "manager")
+    assert calls[0][1] == "/work/project/264932/access/user/U1"
+    assert calls[0][2] == {"type": "MANAGER"}
+    assert out["now_private"] is True
+
+
+def test_set_user_access_validates(api):
+    with pytest.raises(client.LenzaError, match="неизвестен"):
+        tools_work.lenza_work_set_user_access(1, "U1", "godmode")
+
+
+def test_delete_project(api):
+    calls, _ = api
+    tools_work.lenza_work_delete_project(777)
+    assert ("DELETE", "/work.delProject", {"id": 777}) in calls
+
+
+def test_add_status_builds_json(api):
+    calls, _ = api
+    tools_work.lenza_work_add_status(264932, "В работе", "active", "green_2")
+    import json as j
+    params = calls[0][2]
+    assert params["project_id"] == 264932
+    sent = j.loads(params["status"])
+    assert sent[0]["title"] == "В работе"
+    assert sent[0]["status"] == "active"
+
+
+def test_delete_status_with_move(api):
+    calls, _ = api
+    tools_work.lenza_work_delete_status(539449, move_to_status_id=539447)
+    assert ("DELETE", "/work.delStatus",
+            {"id": 539449, "status_id": 539447}) in calls
+
+
+def test_mark_event_actions(api):
+    calls, _ = api
+    tools_work.lenza_work_mark_event("E1", "read")
+    tools_work.lenza_work_mark_event("E1", "unread")
+    tools_work.lenza_work_mark_event("E1", "snooze", snooze_until=1785)
+    tools_work.lenza_work_mark_event("E1", "delete")
+    assert ("POST", "/work/event/group/work/E1/read", None) in calls
+    assert ("DELETE", "/work/event/group/work/E1/read", None) in calls
+    assert ("POST", "/work/event/group/work/E1/snooze",
+            {"value": 1785}) in calls
+    assert ("POST", "/work/event/group/work/E1/delete", None) in calls
+
+
+def test_mark_event_snooze_requires_time(api):
+    with pytest.raises(client.LenzaError, match="snooze_until"):
+        tools_work.lenza_work_mark_event("E1", "snooze")
+    with pytest.raises(client.LenzaError, match="неизвестен"):
+        tools_work.lenza_work_mark_event("E1", "pin")
+
+
+def test_export_project_returns_csv(api, monkeypatch):
+    csv_text = "id;content\n61425;Сделать отчёт\n"
+    monkeypatch.setattr(client, "request",
+                        lambda m, p, **kw: csv_text)
+    out = tools_work.lenza_work_export_project(264932)
+    assert out["rows"] == 1
+    assert out["csv"].startswith("id;")
+
+
+def test_export_project_saves_file(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(client, "request",
+                        lambda m, p, **kw: "id;content\n1;x\n")
+    target = tmp_path / "export.csv"
+    out = tools_work.lenza_work_export_project(264932, str(target))
+    assert out == {"saved": str(target), "rows": 1}
+    assert target.read_text(encoding="utf-8-sig").startswith("id;")

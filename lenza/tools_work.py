@@ -637,3 +637,165 @@ def lenza_work_attach_file(work_id: int, file_hash: str,
         raise client.LenzaError(f"action {action!r} неизвестен: add, remove")
     return {"work_id": work_id, "file": file_hash,
             "attached": action == "add"}
+
+
+# ---------- Write: проекты ----------
+
+WORK_ACCESS_TYPES = ("USER", "OWNER", "MANAGER", "MANAGER_PLUS")
+
+WORK_STATUS_GROUPS = ("draft", "active", "done", "closed")
+
+
+@mcp.tool()
+def lenza_work_create_project(space_id: int, title: str,
+                              description: str = "") -> dict:
+    """Создать проект в спейсе. Проект виден участникам спейса."""
+    if not title.strip():
+        raise client.LenzaError("Название проекта не может быть пустым")
+    params = {"space_id": space_id, "title": title}
+    if description:
+        params["description"] = description
+    data = client.request("POST", "/work.addProject", params=params)
+    if isinstance(data, int):
+        return {"id": data}
+    return data if isinstance(data, dict) else {"result": data}
+
+
+@mcp.tool()
+def lenza_work_copy_project(project_id: int,
+                            with_access: bool = False,
+                            with_fields: bool = False,
+                            with_tags: bool = False,
+                            with_tabs: bool = False,
+                            with_statuses: bool = False,
+                            with_settings: bool = False) -> dict:
+    """Копировать проект. Флаги with_* — что переносить в копию."""
+    flags = {"access": with_access, "field": with_fields, "tag": with_tags,
+             "tab": with_tabs, "status": with_statuses,
+             "setting": with_settings}
+    params = {k: "true" for k, v in flags.items() if v}
+    data = client.request("POST", f"/work/project/{project_id}/copy",
+                          params=params)
+    return data if isinstance(data, dict) else {"result": data}
+
+
+@mcp.tool()
+def lenza_work_set_user_access(project_id: int, user_hash: str,
+                               access_type: str) -> dict:
+    """Изменить права пользователя в проекте.
+
+    access_type: USER, OWNER, MANAGER, MANAGER_PLUS.
+    ВНИМАНИЕ: после такого назначения проект становится приватным
+    (особенность API, указана в его спецификации).
+    """
+    access_type = access_type.upper()
+    if access_type not in WORK_ACCESS_TYPES:
+        raise client.LenzaError(
+            f"access_type {access_type!r} неизвестен, ожидается: "
+            f"{', '.join(WORK_ACCESS_TYPES)}")
+    client.put(f"/work/project/{project_id}/access/user/{user_hash}",
+               params={"type": access_type})
+    return {"project_id": project_id, "user_hash": user_hash,
+            "access": access_type, "now_private": True}
+
+
+@mcp.tool()
+def lenza_work_delete_project(project_id: int) -> dict:
+    """Удалить проект вместе с задачами.
+
+    Необратимо и видно всем участникам. Вызывать только по явной просьбе.
+    """
+    client.delete("/work.delProject", {"id": project_id})
+    return {"deleted_project": project_id}
+
+
+@mcp.tool()
+def lenza_work_add_status(project_id: int, title: str,
+                          group: str = "active", color: str = "blue_1",
+                          position: int = 0) -> dict:
+    """Добавить колонку статуса в проект.
+
+    group: draft / active / done / closed. color — из базы Lenza
+    (blue_1, green_2, coral_1, ...). Изменение существующих колонок
+    через API не реализовано — только добавление и удаление.
+    """
+    if group not in WORK_STATUS_GROUPS:
+        raise client.LenzaError(
+            f"group {group!r} неизвестна, ожидается: "
+            f"{', '.join(WORK_STATUS_GROUPS)}")
+    if not title.strip():
+        raise client.LenzaError("Название статуса не может быть пустым")
+    import json as _json
+    status = _json.dumps([{"title": title, "status": group,
+                           "position": position, "tmp_key": "mcp",
+                           "color": color}], ensure_ascii=False)
+    data = client.request("POST", "/work/status",
+                          params={"project_id": project_id, "status": status})
+    return data if isinstance(data, dict) else {"result": data}
+
+
+@mcp.tool()
+def lenza_work_delete_status(status_id: int,
+                             move_to_status_id: int | None = None) -> dict:
+    """Удалить колонку статуса. Задачи из неё уйдут в move_to_status_id.
+
+    Без move_to_status_id колонку с задачами удалить может не получиться.
+    """
+    params = {"id": status_id}
+    if move_to_status_id:
+        params["status_id"] = move_to_status_id
+    client.delete("/work.delStatus", params)
+    return {"deleted_status": status_id, "moved_to": move_to_status_id}
+
+
+@mcp.tool()
+def lenza_work_export_project(project_id: int,
+                              save_path: str | None = None) -> dict:
+    """Выгрузить все задачи проекта в CSV.
+
+    API отдаёт не JSON, а готовый CSV (разделитель — точка с запятой).
+    save_path — куда сохранить файл; без него CSV возвращается текстом.
+    """
+    csv_text = client.request("GET", f"/work/project/{project_id}/export",
+                              raw=True)
+    rows = max(csv_text.count("\n") - 1, 0)
+    if save_path:
+        with open(save_path, "w", encoding="utf-8-sig") as f:
+            f.write(csv_text)
+        return {"saved": save_path, "rows": rows}
+    return {"csv": csv_text, "rows": rows}
+
+
+# ---------- События: метки ----------
+
+_EVENT_MARKS = {
+    "read": ("POST", "read"), "unread": ("DELETE", "read"),
+    "snooze": ("POST", "snooze"), "unsnooze": ("DELETE", "snooze"),
+    "delete": ("POST", "delete"),
+}
+
+
+@mcp.tool()
+def lenza_work_mark_event(event_id: str, action: str = "read",
+                          snooze_until: int | None = None) -> dict:
+    """Поставить/снять метку на событии ленты задач.
+
+    action: read (прочитано), unread, snooze (отложить до snooze_until —
+    Unix-секунды), unsnooze, delete (убрать из ленты).
+    """
+    if action not in _EVENT_MARKS:
+        raise client.LenzaError(
+            f"action {action!r} неизвестен, ожидается: "
+            f"{', '.join(_EVENT_MARKS)}")
+    method, kind = _EVENT_MARKS[action]
+    params = {}
+    if action == "snooze":
+        if not snooze_until:
+            raise client.LenzaError("Для snooze нужен snooze_until")
+        params["value"] = snooze_until
+    path = f"/work/event/group/work/{event_id}/{kind}"
+    if method == "POST":
+        client.request("POST", path, params=params)
+    else:
+        client.delete(path, params)
+    return {"event_id": event_id, "action": action}
