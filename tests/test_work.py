@@ -22,6 +22,13 @@ def api(monkeypatch):
 
     for verb in ("get", "post", "delete", "put"):
         monkeypatch.setattr(client, verb, make(verb.upper()))
+
+    def request(method, path, *, params=None, json_body=None, data=None,
+                files=None):
+        calls.append((method, path, params or json_body))
+        return responses.get((method, path), {})
+
+    monkeypatch.setattr(client, "request", request)
     monkeypatch.setattr(tools_work, "user_names",
                         lambda hashes: {h: f"Имя-{h}" for h in hashes})
     return calls, responses
@@ -211,3 +218,151 @@ def test_get_project_normalizes_times_and_users(api):
     assert out["created_at"].startswith("2026-07-")
     assert out["users"] == [{"hash": "U1", "name": "Имя-U1",
                              "role": ["owner"]}]
+
+
+# ---------- Write: задачи ----------
+
+
+def test_create_work_sends_required_and_optional(api):
+    calls, resp = api
+    resp[("POST", "/work.addWork")] = 61560
+    resp[("GET", "/work/work/61560")] = WORK
+    out = tools_work.lenza_work_create(
+        264932, "Новая", 539447, description="описание", priority=3,
+        deadline="2026-08-01T18:00", executor_hashes=["U1", "U2"],
+        follower_hashes=["U3"])
+    params = calls[0][2]
+    assert params["project_id"] == 264932
+    assert params["content"] == "Новая"
+    assert params["status_id"] == 539447
+    assert params["priority"] == 3
+    assert isinstance(params["deadline"], int)  # ISO -> секунды
+    assert params["users"] == "U1,U2"
+    assert params["followers"] == "U3"
+    # вернулась нормализованная карточка новой задачи
+    assert out["id"] == 61425
+
+
+def test_create_work_rejects_empty_title(api):
+    with pytest.raises(client.LenzaError, match="пустым"):
+        tools_work.lenza_work_create(1, "  ", 2)
+
+
+def test_deadline_parses_iso_and_rejects_garbage(api):
+    assert tools_work._parse_deadline(1785434262) == 1785434262
+    assert tools_work._parse_deadline(None) is None
+    assert isinstance(tools_work._parse_deadline("2026-08-01"), int)
+    with pytest.raises(client.LenzaError, match="не распознан"):
+        tools_work._parse_deadline("послезавтра")
+
+
+def test_update_work_requires_any_field(api):
+    with pytest.raises(client.LenzaError, match="Нечего менять"):
+        tools_work.lenza_work_update(1)
+
+
+def test_update_work_sends_content(api):
+    calls, resp = api
+    resp[("GET", "/work/work/1")] = WORK
+    tools_work.lenza_work_update(1, title="Новое название")
+    assert ("POST", "/work.editWork",
+            {"id": 1, "content": "Новое название"}) in calls
+
+
+def test_add_comment_uses_thread(api, monkeypatch):
+    calls, resp = api
+    resp[("GET", "/work/work/61425")] = {"thread_hash": "T1"}
+    sent = {}
+    monkeypatch.setattr(tools_work.tools_write, "_send",
+                        lambda chat, content: sent.update(chat=chat) or {"ok": 1})
+    out = tools_work.lenza_work_add_comment(61425, "привет")
+    assert sent["chat"] == "T1"
+    assert out == {"work_id": 61425, "thread_hash": "T1", "sent": True}
+
+
+def test_add_comment_without_thread_fails(api):
+    _, resp = api
+    resp[("GET", "/work/work/1")] = {"id": 1}
+    with pytest.raises(client.LenzaError, match="thread_hash"):
+        tools_work.lenza_work_add_comment(1, "текст")
+
+
+def test_set_status_csv_and_result(api):
+    calls, resp = api
+    resp[("PUT", "/work/item/status")] = {"61557": {"539448": True}}
+    out = tools_work.lenza_work_set_status([61557, 61558], 539448)
+    assert calls[0][2] == {"works": "61557,61558", "status": 539448}
+    assert out == {"updated": [61557, 61558]}
+
+
+def test_item_errors_inside_200_raise(api):
+    _, resp = api
+    resp[("DELETE", "/work/item/delete")] = {
+        "61557": {"errCode": "WORK_0051", "errMsg": "not access work"}}
+    with pytest.raises(client.LenzaError, match="WORK_0051"):
+        tools_work.lenza_work_delete([61557])
+
+
+def test_set_priority_validates_range(api):
+    with pytest.raises(client.LenzaError, match="0-6"):
+        tools_work.lenza_work_set_priority([1], 9)
+
+
+def test_set_deadline_none_clears(api):
+    calls, _ = api
+    tools_work.lenza_work_set_deadline([1], None)
+    assert calls[0][2] == {"works": "1", "deadline": None}
+
+
+def test_executors_add_and_remove_verbs(api):
+    calls, _ = api
+    tools_work.lenza_work_set_executors([1], ["U1"], "add")
+    tools_work.lenza_work_set_executors([1], ["U1"], "remove")
+    assert ("POST", "/work/item/executor",
+            {"works": "1", "users": "U1"}) in calls
+    assert ("DELETE", "/work/item/executor",
+            {"works": "1", "users": "U1"}) in calls
+
+
+def test_executors_reject_unknown_action(api):
+    with pytest.raises(client.LenzaError, match="неизвестен"):
+        tools_work.lenza_work_set_executors([1], ["U1"], "replace")
+
+
+def test_tags_set_and_create(api):
+    calls, resp = api
+    resp[("POST", "/work.addTag")] = {"id": 2328, "title": "t",
+                                      "color_name": "blue_3"}
+    tools_work.lenza_work_set_tags([1], [2328], "add")
+    assert ("POST", "/work/item/tag",
+            {"works": "1", "tags": "2328"}) in calls
+    out = tools_work.lenza_work_create_tag(264932, "t", "blue_1")
+    assert out == {"id": 2328, "title": "t", "color": "blue_3"}
+
+
+def test_delete_tag(api):
+    calls, _ = api
+    tools_work.lenza_work_delete_tag(2328)
+    assert ("DELETE", "/work.delTag", {"id": 2328}) in calls
+
+
+def test_add_checklist(api):
+    calls, resp = api
+    resp[("POST", "/work.addChecklist")] = 4882
+    out = tools_work.lenza_work_add_checklist(61425, "пункт")
+    assert calls[0][2] == {"work_id": 61425, "content": "пункт"}
+    assert out["checklist_id"] == 4882
+
+
+def test_restore_uses_put(api):
+    calls, _ = api
+    tools_work.lenza_work_restore([61557])
+    assert ("PUT", "/work/item/restore", {"works": "61557"}) in calls
+
+
+def test_attach_file_verbs(api):
+    calls, _ = api
+    tools_work.lenza_work_attach_file(61425, "F1", "add")
+    tools_work.lenza_work_attach_file(61425, "F1", "remove")
+    assert ("POST", "/work/61425/file/F1", None) in calls
+    assert ("DELETE", "/work/61425/file/F1", None) in calls

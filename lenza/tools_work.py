@@ -15,7 +15,7 @@
 в карточке): читаются lenza_get_messages, добавляются lenza_work_add_comment.
 """
 
-from . import client, parsing
+from . import client, parsing, tools_write
 from .app import mcp, user_names
 
 # Потолок страницы у /work/works и /work/event/group (из спеки)
@@ -362,3 +362,278 @@ def lenza_work_history(work_id: int) -> list:
     data = client.get(f"/work/event/group/work/{work_id}/list")
     items = parsing.as_dicts(data.get("item") if isinstance(data, dict) else data)
     return [_norm_event(e) for e in items]
+
+
+# ---------- Write: задачи ----------
+
+
+def _parse_deadline(value):
+    """Срок как Unix-секунды. Принимает int или ISO-дату/дату-время."""
+    if value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    from datetime import datetime
+    text = str(value).strip()
+    try:
+        return int(datetime.fromisoformat(text).timestamp())
+    except ValueError:
+        raise client.LenzaError(
+            f"deadline {value!r} не распознан: нужны Unix-секунды или "
+            "ISO-дата вида 2026-08-01 или 2026-08-01T18:00") from None
+
+
+def _check_item_result(data, work_ids):
+    """Результат массовой /work/item/*: ошибки приходят картой {id: {errCode}}.
+
+    HTTP 400 с такой картой client и так превратит в LenzaError; здесь ловим
+    случай HTTP 200, где ошибки спрятаны внутри response.
+    """
+    if not isinstance(data, dict):
+        return {"updated": list(work_ids), "result": data}
+    failed = {k: v for k, v in data.items()
+              if isinstance(v, dict) and "errCode" in v}
+    if failed:
+        raise client.LenzaError(
+            "Ошибки по задачам: " + "; ".join(
+                f"{k}: {v.get('errCode')} {v.get('errMsg')}"
+                for k, v in failed.items()))
+    return {"updated": list(work_ids)}
+
+
+@mcp.tool()
+def lenza_work_create(project_id: int, title: str, status_id: int,
+                      description: str = "",
+                      priority: int | None = None,
+                      deadline: int | str | None = None,
+                      parent_id: int | None = None,
+                      executor_hashes: list[str] | None = None,
+                      follower_hashes: list[str] | None = None) -> dict:
+    """Создать задачу в проекте. Возвращает карточку новой задачи.
+
+    status_id обязателен (колонки проекта — из lenza_work_list_spaces).
+    priority 0-6. deadline — Unix-секунды или ISO-дата (2026-08-01[ T18:00]).
+    parent_id — id родительской задачи для создания подзадачи.
+    executor_hashes / follower_hashes — hash'и пользователей.
+    """
+    if not title.strip():
+        raise client.LenzaError("Название задачи не может быть пустым")
+    params = {"project_id": project_id, "content": title,
+              "status_id": status_id}
+    if description:
+        params["description"] = description
+    if priority is not None:
+        params["priority"] = priority
+    dl = _parse_deadline(deadline)
+    if dl:
+        params["deadline"] = dl
+    if parent_id:
+        params["parent_id"] = parent_id
+    if executor_hashes:
+        params["users"] = _csv(executor_hashes)
+    if follower_hashes:
+        params["followers"] = _csv(follower_hashes)
+    work_id = client.request("POST", "/work.addWork", params=params)
+    if not isinstance(work_id, int):
+        return {"result": work_id}
+    return lenza_work_get(work_id)
+
+
+@mcp.tool()
+def lenza_work_update(work_id: int, title: str | None = None,
+                      description: str | None = None) -> dict:
+    """Изменить текст задачи: title и/или description."""
+    if title is None and description is None:
+        raise client.LenzaError("Нечего менять: укажите title или description")
+    params = {"id": work_id}
+    if title is not None:
+        params["content"] = title
+    if description is not None:
+        params["description"] = description
+    client.request("POST", "/work.editWork", params=params)
+    return lenza_work_get(work_id)
+
+
+@mcp.tool()
+def lenza_work_add_comment(work_id: int, text: str,
+                           mentions: list[dict] | str | None = None) -> dict:
+    """Добавить комментарий к задаче.
+
+    Комментарии — тред задачи (thread_hash в карточке): сообщение уходит
+    туда с разметкой HTML/Markdown, как lenza_send_message. Читать
+    комментарии — lenza_get_messages(chat_hash=thread_hash).
+    """
+    card = client.get(f"/work/work/{work_id}")
+    thread_hash = card.get("thread_hash") if isinstance(card, dict) else None
+    if not thread_hash:
+        raise client.LenzaError(
+            f"У задачи {work_id} нет треда комментариев (thread_hash)")
+    clean, content = parsing.build_content(thread_hash, text, mentions)
+    result = tools_write._send(thread_hash, content)
+    return {"work_id": work_id, "thread_hash": thread_hash,
+            "sent": bool(result)}
+
+
+@mcp.tool()
+def lenza_work_set_status(work_ids: list[int], status_id: int) -> dict:
+    """Перевести задачи в статус (колонку). status_id — из списка проекта."""
+    if not work_ids:
+        raise client.LenzaError("Не указаны задачи")
+    data = client.put("/work/item/status",
+                      params={"works": _csv(work_ids), "status": status_id})
+    return _check_item_result(data, work_ids)
+
+
+@mcp.tool()
+def lenza_work_set_deadline(work_ids: list[int],
+                            deadline: int | str | None = None) -> dict:
+    """Установить срок задачам. deadline=None — снять срок."""
+    if not work_ids:
+        raise client.LenzaError("Не указаны задачи")
+    dl = _parse_deadline(deadline)
+    data = client.put("/work/item/deadline",
+                      params={"works": _csv(work_ids), "deadline": dl})
+    return _check_item_result(data, work_ids)
+
+
+@mcp.tool()
+def lenza_work_set_priority(work_ids: list[int], priority: int) -> dict:
+    """Установить приоритет задачам (0-6)."""
+    if not work_ids:
+        raise client.LenzaError("Не указаны задачи")
+    if not 0 <= priority <= 6:
+        raise client.LenzaError("Приоритет должен быть 0-6")
+    data = client.put("/work/item/priority",
+                      params={"works": _csv(work_ids), "priority": priority})
+    return _check_item_result(data, work_ids)
+
+
+@mcp.tool()
+def lenza_work_set_executors(work_ids: list[int], user_hashes: list[str],
+                             action: str = "add") -> dict:
+    """Назначить (add) или снять (remove) исполнителей задач.
+
+    user_hashes — hash'и пользователей (lenza_get_contacts / chat_users).
+    """
+    return _work_item_users("/work/item/executor", work_ids, user_hashes,
+                            action, "исполнителей")
+
+
+@mcp.tool()
+def lenza_work_set_followers(work_ids: list[int], user_hashes: list[str],
+                             action: str = "add") -> dict:
+    """Подписать (add) или отписать (remove) наблюдателей задач."""
+    return _work_item_users("/work/item/follower", work_ids, user_hashes,
+                            action, "наблюдателей")
+
+
+def _work_item_users(path, work_ids, user_hashes, action, what):
+    if not work_ids or not user_hashes:
+        raise client.LenzaError(f"Нужны и задачи, и {what}")
+    params = {"works": _csv(work_ids), "users": _csv(user_hashes)}
+    if action == "add":
+        data = client.request("POST", path, params=params)
+    elif action == "remove":
+        data = client.delete(path, params=params)
+    else:
+        raise client.LenzaError(f"action {action!r} неизвестен: add, remove")
+    return _check_item_result(data, work_ids)
+
+
+@mcp.tool()
+def lenza_work_set_tags(work_ids: list[int], tag_ids: list[int],
+                        action: str = "add") -> dict:
+    """Поставить (add) или снять (remove) теги у задач."""
+    if not work_ids or not tag_ids:
+        raise client.LenzaError("Нужны и задачи, и теги")
+    params = {"works": _csv(work_ids), "tags": _csv(tag_ids)}
+    if action == "add":
+        data = client.request("POST", "/work/item/tag", params=params)
+    elif action == "remove":
+        data = client.delete("/work/item/tag", params=params)
+    else:
+        raise client.LenzaError(f"action {action!r} неизвестен: add, remove")
+    return _check_item_result(data, work_ids)
+
+
+@mcp.tool()
+def lenza_work_create_tag(project_id: int, title: str,
+                          color: str | None = None) -> dict:
+    """Создать тег в проекте. Цвет из базы Lenza (blue_1, green_2, ...).
+
+    Сервер может заменить запрошенный цвет на ближайший из своей базы —
+    фактический смотрите в ответе.
+    """
+    if not title.strip():
+        raise client.LenzaError("Название тега не может быть пустым")
+    params = {"project_id": project_id, "title": title}
+    if color:
+        params["color"] = color
+    data = client.request("POST", "/work.addTag", params=params)
+    if isinstance(data, dict) and data.get("id"):
+        return {"id": data["id"], "title": data.get("title"),
+                "color": data.get("color_name")}
+    return {"result": data}
+
+
+@mcp.tool()
+def lenza_work_delete_tag(tag_id: int) -> dict:
+    """Удалить тег проекта. С задач тег при этом снимается."""
+    client.delete("/work.delTag", {"id": tag_id})
+    return {"deleted": tag_id}
+
+
+@mcp.tool()
+def lenza_work_add_checklist(work_id: int, content: str) -> dict:
+    """Добавить пункт чек-листа к задаче. Возвращает id пункта.
+
+    Отметить пункт выполненным через API сейчас нельзя: такого метода
+    в API не нашлось (только добавление).
+    """
+    if not content.strip():
+        raise client.LenzaError("Текст пункта не может быть пустым")
+    data = client.request("POST", "/work.addChecklist",
+                       params={"work_id": work_id, "content": content})
+    return {"work_id": work_id, "checklist_id": data
+            if isinstance(data, int) else data}
+
+
+@mcp.tool()
+def lenza_work_delete(work_ids: list[int]) -> dict:
+    """Удалить задачи (мягкое удаление, восстановимо lenza_work_restore).
+
+    Повторное удаление уже удалённой задачи даёт ошибку WORK_0051
+    «not access work» — она видна всем, вызывать по явной просьбе.
+    """
+    if not work_ids:
+        raise client.LenzaError("Не указаны задачи")
+    data = client.delete("/work/item/delete", {"works": _csv(work_ids)})
+    return _check_item_result(data, work_ids)
+
+
+@mcp.tool()
+def lenza_work_restore(work_ids: list[int]) -> dict:
+    """Восстановить удалённые задачи."""
+    if not work_ids:
+        raise client.LenzaError("Не указаны задачи")
+    data = client.put("/work/item/restore",
+                      params={"works": _csv(work_ids)})
+    return _check_item_result(data, work_ids)
+
+
+@mcp.tool()
+def lenza_work_attach_file(work_id: int, file_hash: str,
+                           action: str = "add") -> dict:
+    """Прикрепить (add) или открепить (remove) файл у задачи.
+
+    file_hash — id вложения из lenza_upload_file (файл сначала грузится
+    в хранилище Lenza).
+    """
+    if action == "add":
+        client.request("POST", f"/work/{work_id}/file/{file_hash}")
+    elif action == "remove":
+        client.delete(f"/work/{work_id}/file/{file_hash}")
+    else:
+        raise client.LenzaError(f"action {action!r} неизвестен: add, remove")
+    return {"work_id": work_id, "file": file_hash,
+            "attached": action == "add"}
