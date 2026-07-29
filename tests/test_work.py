@@ -1,0 +1,213 @@
+"""Проекты и задачи (Work): нормализация карточек, фильтры, события.
+
+Закрепляет отличия раздела Work от сообщений: id — integer, время в
+секундах, массивы в query — CSV, type у ленты событий обязателен.
+"""
+
+import pytest
+
+from lenza import client, tools_work
+
+
+@pytest.fixture
+def api(monkeypatch):
+    calls = []
+    responses = {}
+
+    def make(method):
+        def fn(path, body=None, params=None):
+            calls.append((method, path, body or params))
+            return responses.get((method, path), {})
+        return fn
+
+    for verb in ("get", "post", "delete", "put"):
+        monkeypatch.setattr(client, verb, make(verb.upper()))
+    monkeypatch.setattr(tools_work, "user_names",
+                        lambda hashes: {h: f"Имя-{h}" for h in hashes})
+    return calls, responses
+
+
+WORK = {
+    "id": 61425, "space_id": 260352, "project_id": 264932,
+    "thread_hash": "8da99a4a", "created_at": 1784703121,
+    "created_by": "U1", "updated_at": 1784703121, "number": 1,
+    "short_link": "684HAf", "description": "", "parent_id": "",
+    "content": "Сделать отчёт", "priority": 1, "status_id": 539447,
+    "status_title": "Todo", "deadline": None,
+    "users": [{"user_hash": "U2"}], "followers": ["U1"],
+    "tags": [{"id": 2328, "title": "mcp-probe"}],
+    "count_file": 2,
+    "checklist": [{"id": 1, "finish": 1784703122}, {"id": 2, "finish": ""}],
+    "is_deleted": False,
+}
+
+
+def test_slim_work_normalizes_card():
+    out = tools_work._slim_work(WORK, {"U1": "Анна", "U2": "Борис"})
+    assert out["id"] == 61425
+    assert out["title"] == "Сделать отчёт"
+    assert out["status"] == "Todo"
+    # секунды -> ISO (не микросекунды, как у сообщений)
+    assert out["created"].startswith("2026-07-22T")
+    assert out["deadline"] is None
+    assert out["created_by"] == {"hash": "U1", "name": "Анна"}
+    assert out["executors"] == [{"hash": "U2", "name": "Борис"}]
+    assert out["followers"] == [{"hash": "U1", "name": "Анна"}]
+    assert out["tags"] == [{"id": 2328, "title": "mcp-probe"}]
+    assert out["checklist"] == {"total": 2, "done": 1}
+    assert out["count_file"] == 2
+    assert out["thread_hash"] == "8da99a4a"
+
+
+def test_slim_work_omits_empty_optional_fields():
+    bare = {"id": 1, "content": "x", "status_id": 2, "created_at": 0}
+    out = tools_work._slim_work(bare)
+    assert "tags" not in out and "checklist" not in out
+    assert "parent_id" not in out and "description" not in out
+    assert out["created"] is None
+
+
+def test_csv_joins_and_skips_empty():
+    assert tools_work._csv([1, 2, 3]) == "1,2,3"
+    assert tools_work._csv(["a"]) == "a"
+    assert tools_work._csv([]) is None
+    assert tools_work._csv(None) is None
+
+
+def test_list_spaces_shapes_projects_and_statuses(api):
+    _, resp = api
+    resp[("GET", "/work/list")] = {"item": [{
+        "id": 260352, "title": "Shared Projects", "is_system": True,
+        "project": [{
+            "id": 264932, "title": "Тест", "count": 1, "type": "DEFAULT",
+            "status": {
+                "active": [{"id": 539447, "title": "Todo"}],
+                "closed": [{"id": 539448, "title": "Complete"}],
+            },
+        }],
+    }]}
+    out = tools_work.lenza_work_list_spaces()
+    assert out[0]["id"] == 260352
+    proj = out[0]["projects"][0]
+    assert proj["statuses"]["active"] == [{"id": 539447, "title": "Todo"}]
+    assert proj["statuses"]["closed"][0]["title"] == "Complete"
+
+
+def test_work_list_builds_filters_and_csv(api):
+    calls, resp = api
+    resp[("GET", "/work/works")] = {"item": [WORK]}
+    out = tools_work.lenza_work_list(
+        project_id=264932, status_ids=[539447, 539449], priority=2,
+        user_hashes=["U1", "U2"], tag_ids=[2328], search="отчёт",
+        sort="deadline", sort_type="desc", my_assigned=True,
+        view_closed=True, limit=500)
+    params = calls[0][2]
+    # массивы — CSV (explode: false), не повтором параметра
+    assert params["status_id"] == "539447,539449"
+    assert params["filter_user"] == "U1,U2"
+    assert params["filter_tag"] == "2328"
+    assert params["filter_content"] == "отчёт"
+    assert params["my_assigned"] == "true"
+    assert params["view_closed"] == "true"
+    # limit зажат потолком спеки 100
+    assert params["limit"] == 100
+    assert out[0]["title"] == "Сделать отчёт"
+    # имена резолвятся пакетно
+    assert out[0]["created_by"]["name"] == "Имя-U1"
+
+
+def test_work_list_rejects_unknown_sort(api):
+    with pytest.raises(client.LenzaError, match="неизвестен"):
+        tools_work.lenza_work_list(project_id=1, sort="magic")
+
+
+def test_work_get_resolves_names(api):
+    _, resp = api
+    resp[("GET", "/work/work/61425")] = WORK
+    out = tools_work.lenza_work_get(61425)
+    assert out["created_by"] == {"hash": "U1", "name": "Имя-U1"}
+    assert out["executors"][0]["name"] == "Имя-U2"
+
+
+def test_work_get_by_link(api):
+    calls, resp = api
+    resp[("GET", "/work/work/link")] = WORK
+    out = tools_work.lenza_work_get_by_link("684HAf")
+    assert calls[0][2] == {"link": "684HAf"}
+    assert out["id"] == 61425
+
+
+def test_my_works_type_and_groups_normalized(api):
+    calls, resp = api
+    resp[("GET", "/work.getWorskAssignedToMe")] = {
+        "settings": {"todo": {}},
+        "groups": {"active": [WORK]},
+    }
+    out = tools_work.lenza_work_my("todo", sort="priority")
+    assert calls[0][2]["type"] == "todo"
+    assert calls[0][2]["sort_field"] == "priority"
+    # задача внутри вложенной структуры нормализована
+    assert out["groups"]["active"][0]["title"] == "Сделать отчёт"
+    # служебные dict'ы без полей задачи не тронуты
+    assert out["settings"] == {"todo": {}}
+
+
+def test_my_works_rejects_bad_type(api):
+    with pytest.raises(client.LenzaError, match="неизвестен"):
+        tools_work.lenza_work_my("someday")
+
+
+def test_list_tabs_slims_settings(api):
+    _, resp = api
+    resp[("GET", "/work/tab")] = [{
+        "id": "cc40", "title": "List", "type": "list", "is_private": 0,
+        "order": "500.0", "options": {"settings": {"priority": True}},
+    }]
+    out = tools_work.lenza_work_list_tabs(project_id=264932)
+    assert out == [{"id": "cc40", "title": "List", "type": "list",
+                    "is_private": 0, "order": "500.0"}]
+
+
+def test_events_requires_known_type(api):
+    with pytest.raises(client.LenzaError, match="неизвестен"):
+        tools_work.lenza_work_events("everything")
+
+
+def test_events_type_uppercased_and_times_iso(api):
+    calls, resp = api
+    resp[("GET", "/work/event/group")] = {
+        "item": [{"id": 1, "created_at": 1785345445}]}
+    out = tools_work.lenza_work_events("new", only_mention=True, limit=500)
+    params = calls[0][2]
+    assert params["type"] == "NEW"
+    assert params["filter_mention"] == "true"
+    assert params["limit"] == 100
+    assert out["item"][0]["created_at"].startswith("2026-07-29T")
+
+
+def test_event_count_passthrough(api):
+    _, resp = api
+    resp[("GET", "/work/event/group/count")] = {"new": 3, "snooze": 1}
+    assert tools_work.lenza_work_event_count() == {"new": 3, "snooze": 1}
+
+
+def test_history_normalizes_times(api):
+    _, resp = api
+    resp[("GET", "/work/event/group/work/61425/list")] = {
+        "item": [{"type": "ADD", "created_at": 1785345445}]}
+    out = tools_work.lenza_work_history(61425)
+    assert out[0]["type"] == "ADD"
+    assert out[0]["created_at"].startswith("2026-07-29T")
+
+
+def test_get_project_normalizes_times_and_users(api):
+    _, resp = api
+    resp[("GET", "/work/project/264932")] = {
+        "id": 264932, "title": "Тест", "created_at": 1784703073,
+        "updated_at": 1784703121,
+        "users": [{"user_hash": "U1", "role": ["owner"]}],
+    }
+    out = tools_work.lenza_work_get_project(264932)
+    assert out["created_at"].startswith("2026-07-")
+    assert out["users"] == [{"hash": "U1", "name": "Имя-U1",
+                             "role": ["owner"]}]
