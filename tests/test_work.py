@@ -389,8 +389,9 @@ def test_copy_project_flags(api):
 
 def test_set_user_access_warns_private(api):
     calls, _ = api
-    out = tools_work.lenza_work_set_user_access(264932, "U1", "manager")
-    assert calls[0][1] == "/work/project/264932/access/user/U1"
+    u = "06389d9e-5693-4f34-8862-c14dee9ca2fa"
+    out = tools_work.lenza_work_set_user_access(264932, u, "manager")
+    assert calls[0][1] == f"/work/project/264932/access/user/{u}"
     assert calls[0][2] == {"type": "MANAGER"}
     assert out["now_private"] is True
 
@@ -460,3 +461,35 @@ def test_export_project_saves_file(api, monkeypatch, tmp_path):
     out = tools_work.lenza_work_export_project(264932, str(target))
     assert out == {"saved": str(target), "rows": 1}
     assert target.read_text(encoding="utf-8-sig").startswith("id;")
+
+
+# ---------- Валидация идентификаторов и путей ----------
+
+
+def test_path_id_rejects_separators():
+    assert tools_work._path_id("abc123") == "abc123"
+    for bad in ("a/b", "..", "a" + chr(92) + "b", "", None):
+        with pytest.raises(client.LenzaError, match="Недопустимый"):
+            tools_work._path_id(bad, "id")
+
+
+def test_set_user_access_requires_uuid(api):
+    with pytest.raises(client.LenzaError, match="UUID"):
+        tools_work.lenza_work_set_user_access(1, "../../etc", "USER")
+
+
+def test_mark_event_rejects_path_injection(api):
+    with pytest.raises(client.LenzaError, match="Недопустимый"):
+        tools_work.lenza_work_mark_event("../admin", "read")
+
+
+def test_attach_file_rejects_path_injection(api):
+    with pytest.raises(client.LenzaError, match="Недопустимый"):
+        tools_work.lenza_work_attach_file(1, "../secret", "add")
+
+
+def test_export_requires_existing_folder(api, monkeypatch, tmp_path):
+    monkeypatch.setattr(client, "request", lambda m, p, **kw: "id\n1\n")
+    with pytest.raises(client.LenzaError, match="Папка не существует"):
+        tools_work.lenza_work_export_project(
+            264932, str(tmp_path / "нет" / "такой" / "x.csv"))

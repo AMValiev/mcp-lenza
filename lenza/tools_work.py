@@ -33,6 +33,14 @@ def _csv(values):
     return ",".join(str(v) for v in values)
 
 
+def _path_id(value, what="идентификатор"):
+    """Идентификатор, подставляемый в путь запроса: без сепараторов и точек."""
+    text = str(value or "").strip()
+    if not text or any(x in text for x in ("/", "\\", "..")):
+        raise client.LenzaError(f"Недопустимый {what}: {value!r}")
+    return text
+
+
 def _slim_user_list(items, names):
     """Исполнители/наблюдатели: бывают hash-строками и dict с user_hash."""
     out = []
@@ -192,6 +200,9 @@ def lenza_work_list(project_id: int | None = None,
     sort: none/priority/deadline/user/created, sort_type: asc/desc.
     my_* — срезы «мои»: созданные мной / назначенные мне / где я соисполнитель
     / с непрочитанными комментариями. limit максимум 100.
+    ВНИМАНИЕ: include_deleted бесполезен — проверено на живом API, удалённые
+    задачи не возвращаются списком вообще (и карточка отвечает «not found»);
+    восстановить можно только по известному id через lenza_work_restore.
     Комментарии к задаче читаются lenza_get_messages(chat_hash=thread_hash).
     """
     if sort not in WORK_SORTS:
@@ -600,10 +611,11 @@ def lenza_work_add_checklist(work_id: int, content: str) -> dict:
 
 @mcp.tool()
 def lenza_work_delete(work_ids: list[int]) -> dict:
-    """Удалить задачи (мягкое удаление, восстановимо lenza_work_restore).
+    """Удалить задачи. Задача перестаёт читаться и листиться, но
+    восстановима по id через lenza_work_restore.
 
     Повторное удаление уже удалённой задачи даёт ошибку WORK_0051
-    «not access work» — она видна всем, вызывать по явной просьбе.
+    «not access work». Удаление видно всем — вызывать по явной просьбе.
     """
     if not work_ids:
         raise client.LenzaError("Не указаны задачи")
@@ -629,6 +641,7 @@ def lenza_work_attach_file(work_id: int, file_hash: str,
     file_hash — id вложения из lenza_upload_file (файл сначала грузится
     в хранилище Lenza).
     """
+    file_hash = _path_id(file_hash, "file_hash")
     if action == "add":
         client.request("POST", f"/work/{work_id}/file/{file_hash}")
     elif action == "remove":
@@ -693,6 +706,8 @@ def lenza_work_set_user_access(project_id: int, user_hash: str,
         raise client.LenzaError(
             f"access_type {access_type!r} неизвестен, ожидается: "
             f"{', '.join(WORK_ACCESS_TYPES)}")
+    if not parsing.UUID_RE.match(user_hash or ""):
+        raise client.LenzaError(f"user_hash не похож на UUID: {user_hash!r}")
     client.put(f"/work/project/{project_id}/access/user/{user_hash}",
                params={"type": access_type})
     return {"project_id": project_id, "user_hash": user_hash,
@@ -760,6 +775,10 @@ def lenza_work_export_project(project_id: int,
                               raw=True)
     rows = max(csv_text.count("\n") - 1, 0)
     if save_path:
+        import os
+        parent = os.path.dirname(os.path.abspath(save_path))
+        if not os.path.isdir(parent):
+            raise client.LenzaError(f"Папка не существует: {parent}")
         with open(save_path, "w", encoding="utf-8-sig") as f:
             f.write(csv_text)
         return {"saved": save_path, "rows": rows}
@@ -793,7 +812,7 @@ def lenza_work_mark_event(event_id: str, action: str = "read",
         if not snooze_until:
             raise client.LenzaError("Для snooze нужен snooze_until")
         params["value"] = snooze_until
-    path = f"/work/event/group/work/{event_id}/{kind}"
+    path = f"/work/event/group/work/{_path_id(event_id, 'event_id')}/{kind}"
     if method == "POST":
         client.request("POST", path, params=params)
     else:
