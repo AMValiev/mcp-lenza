@@ -426,6 +426,9 @@ def lenza_work_create(project_id: int, title: str, status_id: int,
     priority 0-6. deadline — Unix-секунды или ISO-дата (2026-08-01[ T18:00]).
     parent_id — id родительской задачи для создания подзадачи.
     executor_hashes / follower_hashes — hash'и пользователей.
+    ВНИМАНИЕ: executor_hashes при создании молча игнорируется, если человек
+    не участник проекта — надёжнее назначать после создания через
+    lenza_work_set_executors (он работает и для не-участников).
     """
     if not title.strip():
         raise client.LenzaError("Название задачи не может быть пустым")
@@ -698,8 +701,10 @@ def lenza_work_set_user_access(project_id: int, user_hash: str,
     """Изменить права пользователя в проекте.
 
     access_type: USER, OWNER, MANAGER, MANAGER_PLUS.
-    ВНИМАНИЕ: после такого назначения проект становится приватным
-    (особенность API, указана в его спецификации).
+    ВНИМАНИЕ: эндпоинт только ИЗМЕНЯЕТ существующую запись доступа
+    (иначе WORK_0027 «not found access»), добавить участника проекта
+    через найденные методы API нельзя. После назначения прав проект
+    становится приватным (особенность из спецификации API).
     """
     access_type = access_type.upper()
     if access_type not in WORK_ACCESS_TYPES:
