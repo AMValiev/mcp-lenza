@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcp-lenza"
-version = "0.2.0"
-description = "MCP-сервер для мессенджера Lenza: чтение и запись сообщений"
+version = "1.2.0"
+description = "MCP-сервер для Lenza: сообщения, чаты, файлы, проекты и задачи"
 requires-python = ">=3.10"
 # Версии пришпилены к тем, на которых проект реально проверен.
 dependencies = [
