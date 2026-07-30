@@ -3,7 +3,7 @@
 MCP-сервер для работы с мессенджером [Lenza](https://lenzaos.com): чтение (чаты,
 сообщения, поиск, активность), запись (отправка, rich text, реакции, треды,
 quote-reply, упоминания), файлы, отложенные сообщения, управление чатами,
-проекты и задачи (Work). 88 инструментов.
+проекты и задачи (Work). 90 инструментов.
 
 ## Установка
 
@@ -152,7 +152,7 @@ API, можно запросить и 500 сообщений. Глубина о�
 Отправить уже загруженный файл можно и через `lenza_send_message`, передав
 `attachment_hashes`.
 
-## Проекты и задачи — Work (33)
+## Проекты и задачи — Work (35)
 
 Раздел Work API Lenza: спейсы → проекты → задачи (работы) со статусами-
 колонками, исполнителями, наблюдателями, тегами, чек-листами и подзадачами.
@@ -186,14 +186,15 @@ API, можно запросить и 500 сообщений. Глубина о�
 | `lenza_work_delete` / `lenza_work_restore` | Удалить / восстановить по id |
 | `lenza_work_attach_file` | Прикрепить/открепить файл (hash из `lenza_upload_file`) |
 
-Проекты и колонки (7):
+Проекты и колонки (9):
 
 | Инструмент | Действие |
 |---|---|
 | `lenza_work_create_project` / `lenza_work_copy_project` | Создать / копировать проект |
-| `lenza_work_set_user_access` | Права пользователя (USER/OWNER/MANAGER/MANAGER_PLUS) — делает проект приватным! |
+| `lenza_work_add_project_users` / `lenza_work_remove_project_users` | Добавить / исключить участников проекта (роль user/owner) |
+| `lenza_work_set_user_access` | Права существующего участника (USER/OWNER/MANAGER/MANAGER_PLUS) — делает проект приватным! |
 | `lenza_work_delete_project` | Удалить проект (необратимо) |
-| `lenza_work_add_status` / `lenza_work_delete_status` | Колонки статусов канбана |
+| `lenza_work_add_status` / `lenza_work_delete_status` | Колонки статусов канбана (порядок на доске сохраняется автоматически) |
 | `lenza_work_export_project` | Выгрузка задач проекта в CSV |
 
 События (1): `lenza_work_mark_event` — read/unread/snooze/unsnooze/delete
@@ -309,6 +310,12 @@ API, можно запросить и 500 сообщений. Глубина о�
   `work.addWork` (status_id обязателен), `work.editWork`, `work.addTag`,
   `work.delTag`, `work.addChecklist`, `work.addProject`, `work.addSpace`,
   найдены пробами. Время у задач — секунды Unix (у сообщений — микросекунды).
+- **Work: участники проекта и порядок колонок — методы, перехваченные из
+  трафика веб-клиента** (в swagger их нет): `PUT /work.editProject`
+  (`users` — JSON-список, заменяет состав целиком), `DELETE
+  /work.deleteProjectUser`, `POST /work.saveStatus` (фиксирует порядок
+  колонок; без него новая колонка имеет order=0 и не видна в GUI),
+  `POST/DELETE /chat/{thread_hash}/watcher` (подписка на тред задачи).
 - Удалённая задача не читается (`not found work`) и не возвращается списком
   даже с `is_delete=true` — восстановление только по известному id. Повторное
   удаление — HTTP 400 с картой ошибок по каждой задаче (WORK_0051).
@@ -320,8 +327,8 @@ API, можно запросить и 500 сообщений. Глубина о�
 ## Тесты
 
 ```bash
-pytest              # 193 офлайн-теста, без сети и токена
-pytest -m live      # 38 живых проверок против реального API
+pytest              # 198 офлайн-тестов, без сети и токена
+pytest -m live      # 39 живых проверок против реального API
 ruff check .
 ```
 

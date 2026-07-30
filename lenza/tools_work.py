@@ -15,6 +15,8 @@
 в карточке): читаются lenza_get_messages, добавляются lenza_work_add_comment.
 """
 
+import json
+
 from . import client, parsing, tools_write
 from .app import mcp, user_names
 
@@ -78,8 +80,13 @@ def _slim_work(w, names=None):
         out["parent_id"] = w["parent_id"]
         out["parent_title"] = w.get("parent_content")
     creator = w.get("created_by")
-    if creator:
+    if isinstance(creator, str):
         out["created_by"] = {"hash": creator, "name": names.get(creator)}
+    elif isinstance(creator, dict):
+        h = creator.get("hash") or creator.get("user_id")
+        name = names.get(h) if isinstance(h, str) else creator.get("name")
+        out["created_by"] = {"hash": str(h) if h else None,
+                             "name": name or None}
     tags = [{"id": t.get("id"), "title": t.get("title")}
             for t in parsing.as_dicts(w.get("tags"))]
     if tags:
@@ -103,16 +110,20 @@ def _work_hashes(works):
     """Все user-hash'и из карточек задач — для пакетного резолва имён."""
     hashes = set()
     for w in works:
-        for key in ("created_by",):
-            if w.get(key):
-                hashes.add(w[key])
+        creator = w.get("created_by")
+        if isinstance(creator, str):
+            hashes.add(creator)
+        elif isinstance(creator, dict) and creator.get("hash"):
+            hashes.add(creator["hash"])
         for key in ("users", "followers"):
             for it in w.get(key) or []:
-                h = it.get("user_hash") if isinstance(it, dict) else it
+                if isinstance(it, dict):
+                    h = it.get("user_hash")
+                else:
+                    h = it if isinstance(it, str) else None
                 if h:
                     hashes.add(h)
     return hashes
-
 
 def _slim_works(data, limit=None):
     """Список работ из ответа /work/works с резолвом имён одним проходом."""
@@ -662,6 +673,23 @@ WORK_ACCESS_TYPES = ("USER", "OWNER", "MANAGER", "MANAGER_PLUS")
 WORK_STATUS_GROUPS = ("draft", "active", "done", "closed")
 
 
+def _save_status_order(project_id):
+    """POST /work.saveStatus — фиксирует видимый порядок колонок на доске.
+
+    Без этого вызова новая колонка остаётся с order=0 и не отображается
+    в GUI Lenza (метод перехвачен из трафика веб-клиента, в swagger его нет).
+    Порядок задаётся последовательностью id в CSV.
+    """
+    card = client.get(f"/work/project/{project_id}")
+    st = card.get("status") or {}
+    ids = {g: [s["id"] for s in parsing.as_dicts(st.get(g)) if s.get("id")]
+           for g in ("active", "closed")}
+    params = {"active": _csv(ids["active"]) or ""}
+    if ids["closed"]:
+        params["closed"] = _csv(ids["closed"])
+    client.request("POST", "/work.saveStatus", params=params)
+
+
 @mcp.tool()
 def lenza_work_create_project(space_id: int, title: str,
                               description: str = "") -> dict:
@@ -702,8 +730,8 @@ def lenza_work_set_user_access(project_id: int, user_hash: str,
 
     access_type: USER, OWNER, MANAGER, MANAGER_PLUS.
     ВНИМАНИЕ: эндпоинт только ИЗМЕНЯЕТ существующую запись доступа
-    (иначе WORK_0027 «not found access»), добавить участника проекта
-    через найденные методы API нельзя. После назначения прав проект
+    (иначе WORK_0027 «not found access»); для добавления участника —
+    lenza_work_add_project_users. После назначения прав проект
     становится приватным (особенность из спецификации API).
     """
     access_type = access_type.upper()
@@ -717,6 +745,69 @@ def lenza_work_set_user_access(project_id: int, user_hash: str,
                params={"type": access_type})
     return {"project_id": project_id, "user_hash": user_hash,
             "access": access_type, "now_private": True}
+
+
+def _edit_project_users(project_id, users):
+    """PUT /work.editProject с JSON-списком users (перехваченный метод GUI).
+
+    Список users заменяет состав проекта целиком — всегда передавать
+    полный список (текущие + новые), иначе участники потеряются.
+    """
+    payload = json.dumps(users, ensure_ascii=False)
+    return client.request("PUT", "/work.editProject",
+                          params={"id": project_id, "users": payload})
+
+
+@mcp.tool()
+def lenza_work_add_project_users(project_id: int, user_hashes: list[str],
+                                 role: str = "user") -> dict:
+    """Добавить участников в проект. role: user / owner.
+
+    Читает текущий состав и дополняет его (editProject заменяет список
+    целиком). Уже существующие участники сохраняют свои роли.
+    """
+    if role not in ("user", "owner"):
+        raise client.LenzaError(f"role {role!r} неизвестна: user, owner")
+    for h in user_hashes:
+        if not parsing.UUID_RE.match(h or ""):
+            raise client.LenzaError(f"user_hash не похож на UUID: {h!r}")
+    card = client.get(f"/work/project/{project_id}")
+    current = parsing.as_dicts(card.get("users"))
+    known = {u.get("user_hash") for u in current}
+    users = [{"id": u["user_hash"],
+              "owner" if "owner" in (u.get("role") or []) else "user": True}
+             for u in current if u.get("user_hash")]
+    added = []
+    for h in user_hashes:
+        if h in known:
+            continue
+        users.append({"id": h, role: True})
+        added.append(h)
+    if not added:
+        return {"project_id": project_id, "added": [],
+                "note": "все указанные пользователи уже в проекте"}
+    _edit_project_users(project_id, users)
+    return {"project_id": project_id, "added": added, "role": role}
+
+
+@mcp.tool()
+def lenza_work_remove_project_users(project_id: int,
+                                    user_hashes: list[str]) -> dict:
+    """Исключить участников из проекта (work.deleteProjectUser)."""
+    removed, errors = [], {}
+    for h in user_hashes:
+        if not parsing.UUID_RE.match(h or ""):
+            raise client.LenzaError(f"user_hash не похож на UUID: {h!r}")
+        try:
+            client.request("DELETE", "/work.deleteProjectUser",
+                           params={"project_id": project_id, "user_id": h})
+            removed.append(h)
+        except client.LenzaError as e:
+            errors[h] = str(e)
+    result = {"project_id": project_id, "removed": removed}
+    if errors:
+        result["errors"] = errors
+    return result
 
 
 @mcp.tool()
@@ -738,6 +829,8 @@ def lenza_work_add_status(project_id: int, title: str,
     group: draft / active / done / closed. color — из базы Lenza
     (blue_1, green_2, coral_1, ...). Изменение существующих колонок
     через API не реализовано — только добавление и удаление.
+    После создания порядок колонок фиксируется через work.saveStatus:
+    без него новая колонка получает order=0 и не видна в GUI Lenza.
     """
     if group not in WORK_STATUS_GROUPS:
         raise client.LenzaError(
@@ -745,13 +838,14 @@ def lenza_work_add_status(project_id: int, title: str,
             f"{', '.join(WORK_STATUS_GROUPS)}")
     if not title.strip():
         raise client.LenzaError("Название статуса не может быть пустым")
-    import json as _json
-    status = _json.dumps([{"title": title, "status": group,
-                           "position": position, "tmp_key": "mcp",
-                           "color": color}], ensure_ascii=False)
+    status = json.dumps([{"title": title, "status": group,
+                          "position": position, "tmp_key": "mcp",
+                          "color": color}], ensure_ascii=False)
     data = client.request("POST", "/work/status",
                           params={"project_id": project_id, "status": status})
-    return data if isinstance(data, dict) else {"result": data}
+    result = data if isinstance(data, dict) else {"result": data}
+    _save_status_order(project_id)
+    return result
 
 
 @mcp.tool()
@@ -760,11 +854,23 @@ def lenza_work_delete_status(status_id: int,
     """Удалить колонку статуса. Задачи из неё уйдут в move_to_status_id.
 
     Без move_to_status_id колонку с задачами удалить может не получиться.
+    После удаления порядок оставшихся колонок пересохраняется (saveStatus).
     """
     params = {"id": status_id}
     if move_to_status_id:
         params["status_id"] = move_to_status_id
+    # запоминаем проект колонки до удаления, чтобы пересохранить порядок
+    owner_project = None
+    for sp in lenza_work_list_spaces():
+        for p in sp["projects"]:
+            ids = [s["id"] for grp in ("active", "closed")
+                   for s in p["statuses"].get(grp) or []]
+            if status_id in ids:
+                owner_project = p["id"]
+                break
     client.delete("/work.delStatus", params)
+    if owner_project:
+        _save_status_order(owner_project)
     return {"deleted_status": status_id, "moved_to": move_to_status_id}
 
 
@@ -800,9 +906,9 @@ _EVENT_MARKS = {
 
 
 @mcp.tool()
-def lenza_work_mark_event(event_id: str, action: str = "read",
+def lenza_work_mark_event(event_id: str | int, action: str = "read",
                           snooze_until: int | None = None) -> dict:
-    """Поставить/снять метку на событии ленты задач.
+    """Поставить/снять метку на событии ленты задач (event_id или work_id).
 
     action: read (прочитано), unread, snooze (отложить до snooze_until —
     Unix-секунды), unsnooze, delete (убрать из ленты).
@@ -822,4 +928,4 @@ def lenza_work_mark_event(event_id: str, action: str = "read",
         client.request("POST", path, params=params)
     else:
         client.delete(path, params)
-    return {"event_id": event_id, "action": action}
+    return {"event_id": str(event_id), "action": action}

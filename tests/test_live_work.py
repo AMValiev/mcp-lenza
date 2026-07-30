@@ -21,9 +21,12 @@ pytestmark = [
                        reason="нет токена: задайте LENZA_TOKEN или config.json"),
 ]
 
-# Проект-песочница, выделенный владельцем под тесты Work.
-SANDBOX_PROJECT = 264932
+# Проект-песочница, выделенный под тесты Work (вторая инкарнация:
+# первую, 264932, удалил сторонний QA-агент 2026-07-30).
+SANDBOX_PROJECT = 265092
 SANDBOX_SPACE = 260352
+# Арсен — единственный внешний человек, которого разрешено добавлять в тесты
+ARSEN = "06389d9e-5693-4f34-8862-c14dee9ca2fa"
 # Колонки проекта на момент написания тестов; берутся живьём из списка спейсов
 _first_status = None
 
@@ -165,6 +168,11 @@ def test_status_column_cycle(sandbox_statuses):
                   if p["id"] == SANDBOX_PROJECT
                   for s in p["statuses"]["active"]]
         assert "MCP автотест" in titles
+        # saveStatus внутри add_status: колонка видна на доске (order > 0)
+        card = client.get(f"/work/project/{SANDBOX_PROJECT}")
+        orders = {s["id"]: s.get("order")
+                  for s in card["status"]["active"]}
+        assert orders.get(new_id), "колонка без order — не видна в GUI"
     finally:
         try:
             tools_work.lenza_work_delete_status(new_id,
@@ -174,10 +182,29 @@ def test_status_column_cycle(sandbox_statuses):
                           stacklevel=1)
 
 
-def test_export_csv():
+def test_export_csv(temp_work):
+    # экспорт пустого проекта отдаёт пустое тело — с задачей есть заголовок
     out = tools_work.lenza_work_export_project(SANDBOX_PROJECT)
     assert out["csv"].startswith("id;number;")
-    assert out["rows"] >= 0
+    assert out["rows"] >= 1
+
+
+def test_project_member_cycle():
+    """editProject + deleteProjectUser: добавить Арсена и убрать обратно."""
+    _guard(SANDBOX_PROJECT)
+    out = tools_work.lenza_work_add_project_users(SANDBOX_PROJECT, [ARSEN])
+    assert out["added"] == [ARSEN]
+    try:
+        card = client.get(f"/work/project/{SANDBOX_PROJECT}")
+        hashes = {u.get("user_hash") for u in card.get("users") or []}
+        assert ARSEN in hashes
+    finally:
+        out = tools_work.lenza_work_remove_project_users(SANDBOX_PROJECT,
+                                                         [ARSEN])
+        assert out["removed"] == [ARSEN]
+    card = client.get(f"/work/project/{SANDBOX_PROJECT}")
+    hashes = {u.get("user_hash") for u in card.get("users") or []}
+    assert ARSEN not in hashes
 
 
 def test_events_and_my_readable():

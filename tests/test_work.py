@@ -425,6 +425,61 @@ def test_delete_status_with_move(api):
             {"id": 539449, "status_id": 539447}) in calls
 
 
+UUID1 = "06389d9e-5693-4f34-8862-c14dee9ca2fa"
+UUID2 = "754d1d90-16cd-400b-b4d3-ea311b89dcc4"
+
+PROJECT_CARD = {
+    "id": 264932,
+    "users": [{"user_hash": UUID1, "role": ["owner"]}],
+    "status": {"active": [{"id": 539763, "title": "Todo"}],
+               "closed": [{"id": 539764, "title": "Complete"}]},
+}
+
+
+def test_add_project_users_merges_current(api):
+    calls, responses = api
+    responses[("GET", "/work/project/264932")] = PROJECT_CARD
+    out = tools_work.lenza_work_add_project_users(264932, [UUID2], "user")
+    assert out["added"] == [UUID2]
+    put = next(c for c in calls if c[1] == "/work.editProject")
+    import json as j
+    sent = j.loads(put[2]["users"])
+    # владелец сохранён, новый — user; список заменяется целиком
+    assert {"id": UUID1, "owner": True} in sent
+    assert {"id": UUID2, "user": True} in sent
+
+
+def test_add_project_users_skips_existing(api):
+    _, responses = api
+    responses[("GET", "/work/project/264932")] = PROJECT_CARD
+    out = tools_work.lenza_work_add_project_users(264932, [UUID1])
+    assert out["added"] == []
+
+
+def test_add_project_users_validates(api):
+    with pytest.raises(client.LenzaError, match="UUID"):
+        tools_work.lenza_work_add_project_users(1, ["U1"])
+    with pytest.raises(client.LenzaError, match="role"):
+        tools_work.lenza_work_add_project_users(1, [UUID1], "godmode")
+
+
+def test_remove_project_users(api):
+    calls, _ = api
+    out = tools_work.lenza_work_remove_project_users(264932, [UUID1, UUID2])
+    assert out["removed"] == [UUID1, UUID2]
+    assert ("DELETE", "/work.deleteProjectUser",
+            {"project_id": 264932, "user_id": UUID1}) in calls
+
+
+def test_add_status_saves_order(api):
+    calls, responses = api
+    responses[("GET", "/work/project/264932")] = PROJECT_CARD
+    tools_work.lenza_work_add_status(264932, "В работе", "active", "green_2")
+    save = next(c for c in calls if c[1] == "/work.saveStatus")
+    assert save[2]["active"] == "539763"
+    assert save[2]["closed"] == "539764"
+
+
 def test_mark_event_actions(api):
     calls, _ = api
     tools_work.lenza_work_mark_event("E1", "read")
