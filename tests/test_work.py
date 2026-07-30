@@ -480,6 +480,21 @@ def test_add_status_saves_order(api):
     assert save[2]["closed"] == "539764"
 
 
+def test_add_status_rolls_back_when_save_order_fails(monkeypatch, api):
+    """Колонка без saveStatus не видна в GUI — при сбое её надо убрать."""
+    calls, responses = api
+    responses[("POST", "/work/status")] = [
+        {"title": "В работе", "tmp_key": "mcp", "id": 539765}]
+
+    def boom(project_id):
+        raise client.LenzaError("сеть отвалилась")
+
+    monkeypatch.setattr(tools_work, "_save_status_order", boom)
+    with pytest.raises(client.LenzaError, match="сеть"):
+        tools_work.lenza_work_add_status(264932, "В работе")
+    assert ("DELETE", "/work.delStatus", {"id": 539765}) in calls
+
+
 def test_mark_event_actions(api):
     calls, _ = api
     tools_work.lenza_work_mark_event("E1", "read")

@@ -1,5 +1,7 @@
 """HTTP-слой: разбор ошибок, retry, кламп limit. Без реальной сети."""
 
+import json
+
 import pytest
 import requests
 
@@ -10,9 +12,11 @@ class FakeResponse:
     def __init__(self, status=200, payload=None, text=None, headers=None):
         self.status_code = status
         self._payload = payload
+        if text is None and payload is not None:
+            text = json.dumps(payload, ensure_ascii=False)
         self.text = text if text is not None else ""
         self.headers = headers or {}
-        self.content = b"x" if (payload is not None or self.text) else b""
+        self.content = self.text.encode() if self.text else b""
 
     def json(self):
         if self._payload is None:
@@ -153,6 +157,40 @@ def test_no_retry_on_400(fake_session):
     with pytest.raises(client.LenzaError):
         client.get("/x")
     assert len(fake_session.calls) == 1
+
+
+# ---------- raw: не-JSON ответы (CSV экспорта задач) ----------
+
+def test_raw_returns_text(fake_session):
+    fake_session.queue = [FakeResponse(text="id;number;\n1;2;\n")]
+    assert client.request("GET", "/x", raw=True) == "id;number;\n1;2;\n"
+
+
+def test_raw_empty_body(fake_session):
+    """Экспорт пустого проекта отдаёт пустое тело — это не ошибка."""
+    fake_session.queue = [FakeResponse(status=200)]
+    assert client.request("GET", "/x", raw=True) == ""
+
+
+def test_raw_error_status_raises(fake_session):
+    fake_session.queue = [FakeResponse(
+        status=400, payload={"errCode": "E_BAD", "errMsg": "плохо"})]
+    with pytest.raises(client.LenzaError, match="плохо"):
+        client.request("GET", "/x", raw=True)
+
+
+def test_raw_error_envelope_on_200_raises(fake_session):
+    """HTTP 200 с конвертом ошибки не должен уходить как «данные»."""
+    fake_session.queue = [FakeResponse(
+        status=200, payload={"errCode": "E_BAD", "errMsg": "не ваш проект"})]
+    with pytest.raises(client.LenzaError, match="не ваш проект"):
+        client.request("GET", "/x", raw=True)
+
+
+def test_raw_json_without_err_code_passes(fake_session):
+    """JSON без errCode — законное тело, отдаём текстом как есть."""
+    fake_session.queue = [FakeResponse(status=200, payload={"a": 1})]
+    assert client.request("GET", "/x", raw=True) == '{"a": 1}'
 
 
 # ---------- clamp ----------

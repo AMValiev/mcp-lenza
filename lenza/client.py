@@ -130,6 +130,14 @@ def request(method, path, *, params=None, json_body=None, data=None,
             if resp.status_code != 200:
                 body = _parse_body(resp, method, path)
                 _raise_for_payload(body, resp, method, path)
+            # HTTP 200 с JSON-конвертом ошибки: не отдавать его как данные
+            if resp.content[:1] == b"{":
+                try:
+                    body = resp.json()
+                except ValueError:
+                    body = None
+                if isinstance(body, dict) and "errCode" in body:
+                    _raise_for_payload(body, resp, method, path)
             return resp.text
 
         body = _parse_body(resp, method, path)

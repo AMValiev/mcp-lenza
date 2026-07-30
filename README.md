@@ -327,16 +327,17 @@ API, можно запросить и 500 сообщений. Глубина о�
 ## Тесты
 
 ```bash
-pytest              # 198 офлайн-тестов, без сети и токена
+pytest              # 204 офлайн-теста, без сети и токена
 pytest -m live      # 39 живых проверок против реального API
 ruff check .
 ```
 
 Живые тесты в обычный прогон не попадают и без токена пропускаются. Пишут они
 только в отведённый тестовый канал, в чаты, которые создают сами, и в проект-
-песочницу Work (`SANDBOX_PROJECT` в `tests/test_live_work.py`), всё созданное
-убирают за собой. Перед запуском откройте `tests/test_live.py` и замените
-`TEST_CHANNEL` и `ALLOWED_USERS` на свои.
+песочницу Work, который создают и удаляют сами (`SANDBOX_SPACE` в
+`tests/test_live_work.py`) — всё созданное убирают за собой. Перед запуском
+откройте `tests/test_live.py` и замените `TEST_CHANNEL` и `ALLOWED_USERS` на
+свои, а в `test_live_work.py` — `SANDBOX_SPACE` и `ARSEN`.
 
 CI (GitHub Actions): `ruff` плюс `pytest` на Python 3.10–3.14.
 

@@ -4,9 +4,10 @@
 
     pytest -m live tests/test_live_work.py
 
-Границы записи (заданы владельцем проекта): все операции только в проекте
-SANDBOX_PROJECT («Тест», спейс «Shared Projects»). Каждый тест убирает за
-собой то, что создал; неудачная уборка — предупреждение, а не молчание.
+Границы записи: тесты создают собственный проект-песочницу в спейсе
+SANDBOX_SPACE и удаляют его в конце прогона — чужие проекты не задеваются.
+Каждый тест убирает за собой то, что создал; неудачная уборка —
+предупреждение, а не молчание.
 """
 
 import warnings
@@ -21,44 +22,47 @@ pytestmark = [
                        reason="нет токена: задайте LENZA_TOKEN или config.json"),
 ]
 
-# Проект-песочница, выделенный под тесты Work (вторая инкарнация:
-# первую, 264932, удалил сторонний QA-агент 2026-07-30).
-SANDBOX_PROJECT = 265092
+# Спейс, в котором разрешено создавать песочницу
 SANDBOX_SPACE = 260352
+SANDBOX_TITLE = "MCP автотест (песочница)"
 # Арсен — единственный внешний человек, которого разрешено добавлять в тесты
 ARSEN = "06389d9e-5693-4f34-8862-c14dee9ca2fa"
-# Колонки проекта на момент написания тестов; берутся живьём из списка спейсов
-_first_status = None
-
-
-def _guard(project_id):
-    if project_id != SANDBOX_PROJECT:
-        raise AssertionError(
-            f"запись разрешена только в проект-песочницу {SANDBOX_PROJECT}, "
-            f"не в {project_id}")
 
 
 @pytest.fixture(scope="module")
-def sandbox_statuses():
+def sandbox():
+    """Свой проект на прогон: создаётся, отдаётся тестам, затем удаляется.
+
+    Раньше id песочницы был захардкожен, но проект дважды удаляли снаружи и
+    прогон падал целиком. Свой проект заодно гарантирует, что запись идёт
+    только туда, куда можно.
+    """
+    created = tools_work.lenza_work_create_project(
+        SANDBOX_SPACE, SANDBOX_TITLE, "Временный проект живых тестов MCP")
+    project_id = created["id"]
+    yield project_id
+    try:
+        tools_work.lenza_work_delete_project(project_id)
+    except client.LenzaError as e:
+        warnings.warn(f"не удалось удалить песочницу {project_id}: {e}",
+                      stacklevel=1)
+
+
+@pytest.fixture(scope="module")
+def sandbox_statuses(sandbox):
     """Первая активная и первая закрытая колонка песочницы — живьём."""
-    spaces = tools_work.lenza_work_list_spaces()
-    for sp in spaces:
-        for p in sp["projects"]:
-            if p["id"] == SANDBOX_PROJECT:
-                active = p["statuses"]["active"]
-                closed = p["statuses"]["closed"]
-                assert active and closed, "в песочнице нет колонок статусов"
-                return active[0]["id"], closed[0]["id"]
-    raise AssertionError(f"проект-песочница {SANDBOX_PROJECT} не найден")
+    card = client.get(f"/work/project/{sandbox}")
+    active = card["status"]["active"]
+    closed = card["status"]["closed"]
+    assert active and closed, "в песочнице нет колонок статусов"
+    return active[0]["id"], closed[0]["id"]
 
 
 @pytest.fixture
-def temp_work(sandbox_statuses):
+def temp_work(sandbox, sandbox_statuses):
     """Задача в песочнице на время теста; гарантированно удаляется после."""
-    _guard(SANDBOX_PROJECT)
     status_id, _ = sandbox_statuses
-    card = tools_work.lenza_work_create(SANDBOX_PROJECT, "MCP автотест",
-                                        status_id)
+    card = tools_work.lenza_work_create(sandbox, "MCP автотест", status_id)
     work_id = card["id"]
     yield card
     try:
@@ -68,15 +72,15 @@ def temp_work(sandbox_statuses):
                       stacklevel=1)
 
 
-def test_list_spaces_contains_sandbox():
+def test_list_spaces_contains_sandbox(sandbox):
     spaces = tools_work.lenza_work_list_spaces()
     ids = [p["id"] for sp in spaces for p in sp["projects"]]
-    assert SANDBOX_PROJECT in ids
+    assert sandbox in ids
 
 
-def test_get_project_sandbox():
-    p = tools_work.lenza_work_get_project(SANDBOX_PROJECT)
-    assert p["id"] == SANDBOX_PROJECT
+def test_get_project_sandbox(sandbox):
+    p = tools_work.lenza_work_get_project(sandbox)
+    assert p["id"] == sandbox
     assert p["created_at"].endswith("+00:00")  # время нормализовано в ISO
 
 
@@ -108,9 +112,9 @@ def test_work_crud_cycle(temp_work, sandbox_statuses):
     tools_work.lenza_work_set_status([work_id], todo)
 
 
-def test_work_tag_cycle(temp_work):
+def test_work_tag_cycle(temp_work, sandbox):
     work_id = temp_work["id"]
-    tag = tools_work.lenza_work_create_tag(SANDBOX_PROJECT, "mcp-автотест")
+    tag = tools_work.lenza_work_create_tag(sandbox, "mcp-автотест")
     try:
         tools_work.lenza_work_set_tags([work_id], [tag["id"]], "add")
         card = tools_work.lenza_work_get(work_id)
@@ -126,7 +130,7 @@ def test_work_tag_cycle(temp_work):
                           stacklevel=1)
 
 
-def test_work_checklist_and_subtask(temp_work, sandbox_statuses):
+def test_work_checklist_and_subtask(temp_work, sandbox, sandbox_statuses):
     work_id = temp_work["id"]
     status_id, _ = sandbox_statuses
 
@@ -135,7 +139,7 @@ def test_work_checklist_and_subtask(temp_work, sandbox_statuses):
     card = tools_work.lenza_work_get(work_id)
     assert card["checklist"] == {"total": 1, "done": 0}
 
-    sub = tools_work.lenza_work_create(SANDBOX_PROJECT, "подзадача автотеста",
+    sub = tools_work.lenza_work_create(sandbox, "подзадача автотеста",
                                        status_id, parent_id=work_id)
     try:
         children = tools_work.lenza_work_list(work_id=work_id)
@@ -156,20 +160,19 @@ def test_work_delete_restore(temp_work):
     assert card["is_deleted"] is False
 
 
-def test_status_column_cycle(sandbox_statuses):
-    _guard(SANDBOX_PROJECT)
+def test_status_column_cycle(sandbox, sandbox_statuses):
     todo, _ = sandbox_statuses
-    res = tools_work.lenza_work_add_status(SANDBOX_PROJECT, "MCP автотест",
+    res = tools_work.lenza_work_add_status(sandbox, "MCP автотест",
                                            "active", "blue_1")
     new_id = res["result"][0]["id"]
     try:
         spaces = tools_work.lenza_work_list_spaces()
         titles = [s["title"] for sp in spaces for p in sp["projects"]
-                  if p["id"] == SANDBOX_PROJECT
+                  if p["id"] == sandbox
                   for s in p["statuses"]["active"]]
         assert "MCP автотест" in titles
         # saveStatus внутри add_status: колонка видна на доске (order > 0)
-        card = client.get(f"/work/project/{SANDBOX_PROJECT}")
+        card = client.get(f"/work/project/{sandbox}")
         orders = {s["id"]: s.get("order")
                   for s in card["status"]["active"]}
         assert orders.get(new_id), "колонка без order — не видна в GUI"
@@ -182,37 +185,35 @@ def test_status_column_cycle(sandbox_statuses):
                           stacklevel=1)
 
 
-def test_export_csv(temp_work):
+def test_export_csv(temp_work, sandbox):
     # экспорт пустого проекта отдаёт пустое тело — с задачей есть заголовок
-    out = tools_work.lenza_work_export_project(SANDBOX_PROJECT)
+    out = tools_work.lenza_work_export_project(sandbox)
     assert out["csv"].startswith("id;number;")
     assert out["rows"] >= 1
 
 
-def test_project_member_cycle():
+def test_project_member_cycle(sandbox):
     """editProject + deleteProjectUser: добавить Арсена и убрать обратно."""
-    _guard(SANDBOX_PROJECT)
-    out = tools_work.lenza_work_add_project_users(SANDBOX_PROJECT, [ARSEN])
+    out = tools_work.lenza_work_add_project_users(sandbox, [ARSEN])
     assert out["added"] == [ARSEN]
     try:
-        card = client.get(f"/work/project/{SANDBOX_PROJECT}")
+        card = client.get(f"/work/project/{sandbox}")
         hashes = {u.get("user_hash") for u in card.get("users") or []}
         assert ARSEN in hashes
     finally:
-        out = tools_work.lenza_work_remove_project_users(SANDBOX_PROJECT,
-                                                         [ARSEN])
+        out = tools_work.lenza_work_remove_project_users(sandbox, [ARSEN])
         assert out["removed"] == [ARSEN]
-    card = client.get(f"/work/project/{SANDBOX_PROJECT}")
+    card = client.get(f"/work/project/{sandbox}")
     hashes = {u.get("user_hash") for u in card.get("users") or []}
     assert ARSEN not in hashes
 
 
-def test_events_and_my_readable():
+def test_events_and_my_readable(sandbox):
     # лента и «мои задачи» отвечают без ошибок (наполнение не гарантируем)
     assert "new" in tools_work.lenza_work_event_count()
     events = tools_work.lenza_work_events("NEW", limit=5)
     assert "item" in events
     my = tools_work.lenza_work_my("todo")
     assert isinstance(my, dict)
-    tabs = tools_work.lenza_work_list_tabs(project_id=SANDBOX_PROJECT)
+    tabs = tools_work.lenza_work_list_tabs(project_id=sandbox)
     assert tabs and tabs[0]["id"]

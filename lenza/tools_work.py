@@ -844,7 +844,22 @@ def lenza_work_add_status(project_id: int, title: str,
     data = client.request("POST", "/work/status",
                           params={"project_id": project_id, "status": status})
     result = data if isinstance(data, dict) else {"result": data}
-    _save_status_order(project_id)
+    try:
+        _save_status_order(project_id)
+    except client.LenzaError:
+        # без saveStatus колонка остаётся с order=0 и не видна в GUI —
+        # откатываем, чтобы не копить призрачные колонки при повторах
+        new_id = None
+        created = result.get("result") if "result" in result else None
+        for s in parsing.as_dicts(created):
+            if s.get("tmp_key") == "mcp" and s.get("id"):
+                new_id = s["id"]
+        if new_id:
+            try:
+                client.delete("/work.delStatus", {"id": new_id})
+            except client.LenzaError:
+                pass
+        raise
     return result
 
 
