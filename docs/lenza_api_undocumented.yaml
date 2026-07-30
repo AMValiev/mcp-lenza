@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Lenza Work API — эндпоинты, которых нет в официальном swagger
-  version: 1.0.0
+  version: 1.1.0
   description: >
     Дополнение к docs/lenza_api_swagger.yaml: методы, отсутствующие в
     официальной спецификации. Сняты с трафика веб-клиента Lenza и проверены
@@ -121,3 +121,140 @@ paths:
       responses:
         '200':
           description: '`response: true` при успехе'
+
+  /work.editStatus:
+    put:
+      tags: [Work]
+      summary: Переименование колонки статуса и смена её цвета
+      description: >
+        Меняет название и цвет колонки. Группу (active/closed) переставить
+        не удалось: параметр `status` сервер игнорирует, колонка остаётся в
+        своей группе. Порядок колонок задаётся отдельно — work.saveStatus.
+      operationId: editStatus
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: Идентификатор колонки статуса
+          schema:
+            type: integer
+            example: 539780
+        - name: title
+          in: query
+          required: false
+          schema:
+            type: string
+            example: Бэклог
+        - name: color_name
+          in: query
+          required: false
+          description: Имя цвета из базы Lenza (blue_1, green_2, coral_1, ...)
+          schema:
+            type: string
+            example: blue_1
+      responses:
+        '200':
+          description: Идентификатор колонки в поле response
+
+  /work.editCheckListStatus:
+    put:
+      tags: [Work]
+      summary: Галочка «выполнено» у пункта чек-листа
+      description: >
+        Закрывает пробел: в swagger есть только добавление пунктов,
+        документированного способа отметить пункт выполненным нет.
+      operationId: editCheckListStatus
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: Идентификатор пункта чек-листа
+          schema:
+            type: integer
+            example: 4894
+        - name: finish
+          in: query
+          required: true
+          description: true — выполнено, false — снять галочку
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: '`response: true` при успехе'
+
+  /work.editCheckList:
+    put:
+      tags: [Work]
+      summary: Правка пункта чек-листа — текст и исполнитель
+      description: >
+        Один метод на все атрибуты пункта, кроме галочки. Снятие исполнителя
+        требует ОБА параметра: `user_id=null` (строкой) и `user_delete=true`.
+      operationId: editCheckList
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: integer
+            example: 4895
+        - name: content
+          in: query
+          required: false
+          description: Новый текст пункта
+          schema:
+            type: string
+        - name: user_id
+          in: query
+          required: false
+          description: >
+            Hash исполнителя пункта; строка `null` вместе с user_delete=true
+            снимает исполнителя
+          schema:
+            type: string
+            example: be8b293a-dc02-4ab9-9ded-6abd004ad947
+        - name: user_delete
+          in: query
+          required: false
+          description: Флаг снятия исполнителя, только вместе с user_id=null
+          schema:
+            type: boolean
+      responses:
+        '200':
+          description: '`response: true` при успехе'
+
+  /work.delCheckList:
+    delete:
+      tags: [Work]
+      summary: Удаление пункта чек-листа
+      operationId: delCheckList
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: integer
+            example: 4898
+      responses:
+        '200':
+          description: '`response: true` при успехе'
+
+  /work.getCheckListId:
+    get:
+      tags: [Work]
+      summary: Один пункт чек-листа по его id
+      description: >
+        Отдаёт `{item: [пункт], count, count_finish}`, где `count` относится ко
+        всему чек-листу задачи, а `item` содержит только запрошенный пункт.
+        Исполнитель здесь лежит в `user_hash`, тогда как в карточке задачи то
+        же значение приходит в поле `user`.
+      operationId: getCheckListId
+      parameters:
+        - name: id
+          in: query
+          required: true
+          schema:
+            type: integer
+            example: 4894
+      responses:
+        '200':
+          description: Пункт чек-листа

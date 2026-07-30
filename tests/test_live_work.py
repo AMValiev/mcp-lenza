@@ -15,6 +15,7 @@ import warnings
 import pytest
 
 from lenza import client, config, tools_work
+from lenza.app import profile
 
 pytestmark = [
     pytest.mark.live,
@@ -135,9 +136,36 @@ def test_work_checklist_and_subtask(temp_work, sandbox, sandbox_statuses):
     status_id, _ = sandbox_statuses
 
     res = tools_work.lenza_work_add_checklist(work_id, "пункт автотеста")
-    assert res["checklist_id"]
+    item_id = res["checklist_id"]
+    assert item_id
     card = tools_work.lenza_work_get(work_id)
-    assert card["checklist"] == {"total": 1, "done": 0}
+    assert card["checklist"]["total"] == 1
+    assert card["checklist"]["done"] == 0
+    # id пункта отдаётся в карточке — без него не поставить галочку
+    assert card["checklist"]["items"][0]["id"] == item_id
+
+    # галочка туда и обратно
+    tools_work.lenza_work_set_checklist_done(item_id)
+    assert tools_work.lenza_work_get(work_id)["checklist"]["done"] == 1
+    tools_work.lenza_work_set_checklist_done(item_id, False)
+    assert tools_work.lenza_work_get(work_id)["checklist"]["done"] == 0
+
+    # правка текста
+    tools_work.lenza_work_update_checklist(item_id, "пункт (правка)")
+    card = tools_work.lenza_work_get(work_id)
+    assert card["checklist"]["items"][0]["content"] == "пункт (правка)"
+
+    # исполнитель пункта: назначить на себя и снять
+    me = profile()["hash"]
+    tools_work.lenza_work_update_checklist(item_id, user_hash=me)
+    card = tools_work.lenza_work_get(work_id)
+    assert card["checklist"]["items"][0]["executor"]["hash"] == me
+    tools_work.lenza_work_update_checklist(item_id, unassign=True)
+    card = tools_work.lenza_work_get(work_id)
+    assert "executor" not in card["checklist"]["items"][0]
+
+    tools_work.lenza_work_delete_checklist(item_id)
+    assert not tools_work.lenza_work_get(work_id).get("checklist")
 
     sub = tools_work.lenza_work_create(sandbox, "подзадача автотеста",
                                        status_id, parent_id=work_id)
@@ -171,8 +199,17 @@ def test_status_column_cycle(sandbox, sandbox_statuses):
                   if p["id"] == sandbox
                   for s in p["statuses"]["active"]]
         assert "MCP автотест" in titles
-        # saveStatus внутри add_status: колонка видна на доске (order > 0)
+
+        # переименование колонки и смена цвета
+        tools_work.lenza_work_edit_status(new_id, "MCP автотест (правка)",
+                                          "coral_1")
         card = client.get(f"/work/project/{sandbox}")
+        renamed = next(s for s in card["status"]["active"]
+                       if s["id"] == new_id)
+        assert renamed["title"] == "MCP автотест (правка)"
+        assert renamed["color_name"] == "coral_1"
+
+        # saveStatus внутри add_status: колонка видна на доске (order > 0)
         orders = {s["id"]: s.get("order")
                   for s in card["status"]["active"]}
         assert orders.get(new_id), "колонка без order — не видна в GUI"

@@ -61,7 +61,8 @@ def test_slim_work_normalizes_card():
     assert out["executors"] == [{"hash": "U2", "name": "Борис"}]
     assert out["followers"] == [{"hash": "U1", "name": "Анна"}]
     assert out["tags"] == [{"id": 2328, "title": "mcp-probe"}]
-    assert out["checklist"] == {"total": 2, "done": 1}
+    assert out["checklist"]["total"] == 2
+    assert out["checklist"]["done"] == 1
     assert out["count_file"] == 2
     assert out["thread_hash"] == "8da99a4a"
 
@@ -478,6 +479,75 @@ def test_add_status_saves_order(api):
     save = next(c for c in calls if c[1] == "/work.saveStatus")
     assert save[2]["active"] == "539763"
     assert save[2]["closed"] == "539764"
+
+
+def test_edit_status_sends_title_and_color(api):
+    calls, _ = api
+    tools_work.lenza_work_edit_status(539780, "Бэклог", "blue_1")
+    assert ("PUT", "/work.editStatus",
+            {"id": 539780, "title": "Бэклог", "color_name": "blue_1"}) in calls
+
+
+def test_edit_status_requires_something_to_change(api):
+    with pytest.raises(client.LenzaError, match="Нечего менять"):
+        tools_work.lenza_work_edit_status(539780)
+    with pytest.raises(client.LenzaError, match="пустым"):
+        tools_work.lenza_work_edit_status(539780, "  ")
+
+
+def test_checklist_done_toggle(api):
+    calls, _ = api
+    tools_work.lenza_work_set_checklist_done(4894)
+    tools_work.lenza_work_set_checklist_done(4894, False)
+    assert ("PUT", "/work.editCheckListStatus",
+            {"id": 4894, "finish": "true"}) in calls
+    assert ("PUT", "/work.editCheckListStatus",
+            {"id": 4894, "finish": "false"}) in calls
+
+
+def test_checklist_update_and_delete(api):
+    calls, _ = api
+    tools_work.lenza_work_update_checklist(4894, "новый текст")
+    tools_work.lenza_work_delete_checklist(4894)
+    assert ("PUT", "/work.editCheckList",
+            {"id": 4894, "content": "новый текст"}) in calls
+    assert ("DELETE", "/work.delCheckList", {"id": 4894}) in calls
+    with pytest.raises(client.LenzaError, match="пустым"):
+        tools_work.lenza_work_update_checklist(4894, "")
+    with pytest.raises(client.LenzaError, match="Нечего менять"):
+        tools_work.lenza_work_update_checklist(4894)
+
+
+def test_checklist_executor_assign_and_unassign(api):
+    calls, _ = api
+    tools_work.lenza_work_update_checklist(4897, user_hash=UUID1)
+    tools_work.lenza_work_update_checklist(4897, unassign=True)
+    assert ("PUT", "/work.editCheckList",
+            {"id": 4897, "user_id": UUID1}) in calls
+    # снятие: сервер ждёт строку null плюс флаг user_delete
+    assert ("PUT", "/work.editCheckList",
+            {"id": 4897, "user_id": "null", "user_delete": "true"}) in calls
+    with pytest.raises(client.LenzaError, match="UUID"):
+        tools_work.lenza_work_update_checklist(4897, user_hash="U1")
+
+
+@pytest.mark.parametrize("field", ["user", "user_hash"])
+def test_slim_work_shows_checklist_executor(field):
+    """Карточка задачи зовёт поле `user`, /work.getCheckListId — `user_hash`."""
+    w = dict(WORK, checklist=[{"id": 1, "finish": "", "content": "пункт",
+                               field: "U2"}])
+    out = tools_work._slim_work(w, {"U2": "Борис"})
+    assert out["checklist"]["items"][0]["executor"] == {"hash": "U2",
+                                                       "name": "Борис"}
+
+
+def test_slim_work_exposes_checklist_item_ids():
+    """Без id пункта галочку не поставить — карточка обязана их отдавать."""
+    out = tools_work._slim_work(WORK, {})
+    assert out["checklist"]["items"] == [
+        {"id": 1, "content": None, "done": True},
+        {"id": 2, "content": None, "done": False},
+    ]
 
 
 def test_add_status_rolls_back_when_save_order_fails(monkeypatch, api):

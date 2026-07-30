@@ -3,7 +3,7 @@
 MCP-сервер для работы с мессенджером [Lenza](https://lenzaos.com): чтение (чаты,
 сообщения, поиск, активность), запись (отправка, rich text, реакции, треды,
 quote-reply, упоминания), файлы, отложенные сообщения, управление чатами,
-проекты и задачи (Work). 90 инструментов.
+проекты и задачи (Work). 94 инструмента.
 
 ## Установка
 
@@ -152,7 +152,7 @@ API, можно запросить и 500 сообщений. Глубина о�
 Отправить уже загруженный файл можно и через `lenza_send_message`, передав
 `attachment_hashes`.
 
-## Проекты и задачи — Work (35)
+## Проекты и задачи — Work (39)
 
 Раздел Work API Lenza: спейсы → проекты → задачи (работы) со статусами-
 колонками, исполнителями, наблюдателями, тегами, чек-листами и подзадачами.
@@ -172,7 +172,7 @@ API, можно запросить и 500 сообщений. Глубина о�
 | `lenza_work_event_count` | Счётчики событий {new, snooze} |
 | `lenza_work_history` | История действий по задаче |
 
-Задачи (15):
+Задачи (18):
 
 | Инструмент | Действие |
 |---|---|
@@ -182,11 +182,12 @@ API, можно запросить и 500 сообщений. Глубина о�
 | `lenza_work_set_status` / `lenza_work_set_priority` / `lenza_work_set_deadline` | Массовая смена атрибутов |
 | `lenza_work_set_executors` / `lenza_work_set_followers` | Назначить/снять исполнителей и наблюдателей |
 | `lenza_work_set_tags` / `lenza_work_create_tag` / `lenza_work_delete_tag` | Теги задач и проекта |
-| `lenza_work_add_checklist` | Пункт чек-листа (только добавление — finish в API нет) |
+| `lenza_work_add_checklist` / `lenza_work_update_checklist` / `lenza_work_delete_checklist` | Пункты чек-листа: добавить, изменить текст и исполнителя, удалить |
+| `lenza_work_set_checklist_done` | Галочка «выполнено» у пункта |
 | `lenza_work_delete` / `lenza_work_restore` | Удалить / восстановить по id |
 | `lenza_work_attach_file` | Прикрепить/открепить файл (hash из `lenza_upload_file`) |
 
-Проекты и колонки (9):
+Проекты и колонки (10):
 
 | Инструмент | Действие |
 |---|---|
@@ -194,7 +195,7 @@ API, можно запросить и 500 сообщений. Глубина о�
 | `lenza_work_add_project_users` / `lenza_work_remove_project_users` | Добавить / исключить участников проекта (роль user/owner) |
 | `lenza_work_set_user_access` | Права существующего участника (USER/OWNER/MANAGER/MANAGER_PLUS) — делает проект приватным! |
 | `lenza_work_delete_project` | Удалить проект (необратимо) |
-| `lenza_work_add_status` / `lenza_work_delete_status` | Колонки статусов канбана (порядок на доске сохраняется автоматически) |
+| `lenza_work_add_status` / `lenza_work_edit_status` / `lenza_work_delete_status` | Колонки статусов канбана: добавить, переименовать и перекрасить, удалить (порядок на доске сохраняется автоматически) |
 | `lenza_work_export_project` | Выгрузка задач проекта в CSV |
 
 События (1): `lenza_work_mark_event` — read/unread/snooze/unsnooze/delete
@@ -311,11 +312,17 @@ API, можно запросить и 500 сообщений. Глубина о�
   `work.addWork` (status_id обязателен), `work.editWork`, `work.addTag`,
   `work.delTag`, `work.addChecklist`, `work.addProject`, `work.addSpace`,
   найдены пробами. Время у задач — секунды Unix (у сообщений — микросекунды).
-- **Work: участники проекта и порядок колонок — методы, снятые с трафика
+- **Work: участники проекта, колонки и чек-листы — методы, снятые с трафика
   веб-клиента** (в swagger их нет, описаны в `docs/lenza_api_undocumented.yaml`):
   `PUT /work.editProject` (`users` — JSON-список, заменяет состав целиком),
   `DELETE /work.deleteProjectUser`, `POST /work.saveStatus` (фиксирует порядок
-  колонок; без него новая колонка имеет order=0 и не видна в GUI).
+  колонок; без него новая колонка имеет order=0 и не видна в GUI),
+  `PUT /work.editStatus` (название и цвет колонки),
+  `PUT /work.editCheckListStatus` (галочка у пункта),
+  `PUT /work.editCheckList` (текст и исполнитель пункта; снятие исполнителя —
+  `user_id=null` вместе с `user_delete=true`), `DELETE /work.delCheckList`.
+- Исполнитель пункта чек-листа приходит под разными именами: в карточке
+  задачи это поле `user`, в `/work.getCheckListId` — `user_hash`.
 - Удалённая задача не читается (`not found work`) и не возвращается списком
   даже с `is_delete=true` — восстановление только по известному id. Повторное
   удаление — HTTP 400 с картой ошибок по каждой задаче (WORK_0051).
@@ -327,7 +334,7 @@ API, можно запросить и 500 сообщений. Глубина о�
 ## Тесты
 
 ```bash
-pytest              # 204 офлайн-теста, без сети и токена
+pytest              # 212 офлайн-тестов, без сети и токена
 pytest -m live      # 39 живых проверок против реального API
 ruff check .
 ```
@@ -346,6 +353,6 @@ CI (GitHub Actions): `ruff` плюс `pytest` на Python 3.10–3.14.
 - Удаление чата целиком — в API есть только выход из чата (`/chat/{hash}/out`).
 - Сохранённые сообщения (закладки) — в API их нет: `/bookmark` оказался
   парсером превью ссылок, `/message/bookmark` не существует.
-- Work: завершение пунктов чек-листа, архивация задач, редактирование
-  колонок статусов — таких методов в API не нашлось (только добавление).
+- Work: архивация задач — метода в API не нашлось. Смена группы колонки
+  (active ↔ closed) тоже: `work.editStatus` меняет только название и цвет.
 - Голосовые, звонки, опросы, боты — за рамками задачи.

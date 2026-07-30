@@ -100,7 +100,20 @@ def _slim_work(w, names=None):
     checklist = parsing.as_dicts(w.get("checklist"))
     if checklist:
         done = sum(1 for c in checklist if c.get("finish"))
-        out["checklist"] = {"total": len(checklist), "done": done}
+        # id пунктов нужны, чтобы ставить галочки (lenza_work_set_checklist_done)
+        items = []
+        for c in checklist:
+            item = {"id": c.get("id"), "content": c.get("content"),
+                    "done": bool(c.get("finish"))}
+            # исполнитель пункта: в карточке задачи это `user`,
+            # в /work.getCheckListId — `user_hash`
+            executor = c.get("user") or c.get("user_hash")
+            if isinstance(executor, str) and executor:
+                item["executor"] = {"hash": executor,
+                                    "name": names.get(executor)}
+            items.append(item)
+        out["checklist"] = {"total": len(checklist), "done": done,
+                            "items": items}
     if w.get("count_file"):
         out["count_file"] = w["count_file"]
     return out
@@ -115,13 +128,13 @@ def _work_hashes(works):
             hashes.add(creator)
         elif isinstance(creator, dict) and creator.get("hash"):
             hashes.add(creator["hash"])
-        for key in ("users", "followers"):
+        for key in ("users", "followers", "checklist"):
             for it in w.get(key) or []:
                 if isinstance(it, dict):
-                    h = it.get("user_hash")
+                    h = it.get("user_hash") or it.get("user")
                 else:
                     h = it if isinstance(it, str) else None
-                if h:
+                if isinstance(h, str) and h:
                     hashes.add(h)
     return hashes
 
@@ -612,8 +625,7 @@ def lenza_work_delete_tag(tag_id: int) -> dict:
 def lenza_work_add_checklist(work_id: int, content: str) -> dict:
     """Добавить пункт чек-листа к задаче. Возвращает id пункта.
 
-    Отметить пункт выполненным через API сейчас нельзя: такого метода
-    в API не нашлось (только добавление).
+    Список пунктов с их id — в карточке задачи (`checklist.items`).
     """
     if not content.strip():
         raise client.LenzaError("Текст пункта не может быть пустым")
@@ -621,6 +633,58 @@ def lenza_work_add_checklist(work_id: int, content: str) -> dict:
                        params={"work_id": work_id, "content": content})
     return {"work_id": work_id, "checklist_id": data
             if isinstance(data, int) else data}
+
+
+@mcp.tool()
+def lenza_work_set_checklist_done(checklist_id: int,
+                                  done: bool = True) -> dict:
+    """Отметить пункт чек-листа выполненным (done=False — снять галочку).
+
+    checklist_id — id пункта из `checklist.items` карточки задачи или из
+    ответа lenza_work_add_checklist.
+    """
+    client.request("PUT", "/work.editCheckListStatus",
+                   params={"id": checklist_id,
+                           "finish": "true" if done else "false"})
+    return {"checklist_id": checklist_id, "done": done}
+
+
+@mcp.tool()
+def lenza_work_update_checklist(checklist_id: int,
+                                content: str | None = None,
+                                user_hash: str | None = None,
+                                unassign: bool = False) -> dict:
+    """Изменить пункт чек-листа: текст и/или исполнителя.
+
+    user_hash — назначить исполнителя пункта, unassign=True — снять его.
+    Галочка «выполнено» ставится отдельно (lenza_work_set_checklist_done).
+    """
+    params = {"id": checklist_id}
+    if content is not None:
+        if not content.strip():
+            raise client.LenzaError("Текст пункта не может быть пустым")
+        params["content"] = content
+    if unassign:
+        # снятие исполнителя: сервер ждёт именно строку null плюс флаг
+        params["user_id"] = "null"
+        params["user_delete"] = "true"
+    elif user_hash:
+        if not parsing.UUID_RE.match(user_hash):
+            raise client.LenzaError(f"user_hash не похож на UUID: {user_hash!r}")
+        params["user_id"] = user_hash
+    if len(params) == 1:
+        raise client.LenzaError(
+            "Нечего менять: задайте content, user_hash или unassign")
+    client.request("PUT", "/work.editCheckList", params=params)
+    return {"checklist_id": checklist_id, "content": content,
+            "user_hash": None if unassign else user_hash}
+
+
+@mcp.tool()
+def lenza_work_delete_checklist(checklist_id: int) -> dict:
+    """Удалить пункт чек-листа."""
+    client.delete("/work.delCheckList", {"id": checklist_id})
+    return {"deleted_checklist": checklist_id}
 
 
 @mcp.tool()
@@ -861,6 +925,28 @@ def lenza_work_add_status(project_id: int, title: str,
                 pass
         raise
     return result
+
+
+@mcp.tool()
+def lenza_work_edit_status(status_id: int, title: str | None = None,
+                           color: str | None = None) -> dict:
+    """Переименовать колонку статуса или сменить её цвет.
+
+    Меняются только название и цвет: группу (active/closed) через этот
+    метод переставить не удалось — параметр `status` сервер игнорирует.
+    Порядок колонок задаётся отдельно, при добавлении и удалении.
+    """
+    params = {"id": status_id}
+    if title is not None:
+        if not title.strip():
+            raise client.LenzaError("Название статуса не может быть пустым")
+        params["title"] = title
+    if color:
+        params["color_name"] = color
+    if len(params) == 1:
+        raise client.LenzaError("Нечего менять: задайте title и/или color")
+    client.request("PUT", "/work.editStatus", params=params)
+    return {"status_id": status_id, "title": title, "color": color}
 
 
 @mcp.tool()
