@@ -2,8 +2,8 @@
 
 MCP-сервер для работы с мессенджером [Lenza](https://lenzaos.com): чтение (чаты,
 сообщения, поиск, активность), запись (отправка, rich text, реакции, треды,
-quote-reply, упоминания), файлы, отложенные сообщения и управление чатами.
-55 инструментов.
+quote-reply, упоминания), файлы, отложенные сообщения, управление чатами,
+проекты и задачи (Work). 90 инструментов.
 
 ## Установка
 
@@ -152,6 +152,58 @@ API, можно запросить и 500 сообщений. Глубина о�
 Отправить уже загруженный файл можно и через `lenza_send_message`, передав
 `attachment_hashes`.
 
+## Проекты и задачи — Work (35)
+
+Раздел Work API Lenza: спейсы → проекты → задачи (работы) со статусами-
+колонками, исполнителями, наблюдателями, тегами, чек-листами и подзадачами.
+
+Чтение (10):
+
+| Инструмент | Что возвращает |
+|---|---|
+| `lenza_work_list_spaces` | Спейсы и проекты с колонками статусов (`archive=True` — архивные) |
+| `lenza_work_get_project` | Карточка проекта: участники, счётчики |
+| `lenza_work_list` | Задачи со всеми фильтрами (статус/приоритет/дедлайн/исполнитель/тег/текст, «мои», архив) |
+| `lenza_work_get` | Полная карточка задачи (thread_hash, чек-лист, файлы, теги) |
+| `lenza_work_get_by_link` | Карточка по короткой ссылке (short_link) |
+| `lenza_work_my` | Мои задачи: todo / done / closed |
+| `lenza_work_list_tabs` | Табы (представления) проекта или спейса |
+| `lenza_work_events` | Лента событий по задачам (NEW/SNOOZE/DELETE + фильтры) |
+| `lenza_work_event_count` | Счётчики событий {new, snooze} |
+| `lenza_work_history` | История действий по задаче |
+
+Задачи (15):
+
+| Инструмент | Действие |
+|---|---|
+| `lenza_work_create` | Создать задачу/подзадачу (status_id обязателен; приоритет, дедлайн, исполнители сразу) |
+| `lenza_work_update` | Изменить название/описание |
+| `lenza_work_add_comment` | Комментарий к задаче (уходит в тред задачи, разметка HTML/MD) |
+| `lenza_work_set_status` / `lenza_work_set_priority` / `lenza_work_set_deadline` | Массовая смена атрибутов |
+| `lenza_work_set_executors` / `lenza_work_set_followers` | Назначить/снять исполнителей и наблюдателей |
+| `lenza_work_set_tags` / `lenza_work_create_tag` / `lenza_work_delete_tag` | Теги задач и проекта |
+| `lenza_work_add_checklist` | Пункт чек-листа (только добавление — finish в API нет) |
+| `lenza_work_delete` / `lenza_work_restore` | Удалить / восстановить по id |
+| `lenza_work_attach_file` | Прикрепить/открепить файл (hash из `lenza_upload_file`) |
+
+Проекты и колонки (9):
+
+| Инструмент | Действие |
+|---|---|
+| `lenza_work_create_project` / `lenza_work_copy_project` | Создать / копировать проект |
+| `lenza_work_add_project_users` / `lenza_work_remove_project_users` | Добавить / исключить участников проекта (роль user/owner) |
+| `lenza_work_set_user_access` | Права существующего участника (USER/OWNER/MANAGER/MANAGER_PLUS) — делает проект приватным! |
+| `lenza_work_delete_project` | Удалить проект (необратимо) |
+| `lenza_work_add_status` / `lenza_work_delete_status` | Колонки статусов канбана (порядок на доске сохраняется автоматически) |
+| `lenza_work_export_project` | Выгрузка задач проекта в CSV |
+
+События (1): `lenza_work_mark_event` — read/unread/snooze/unsnooze/delete
+на событии ленты.
+
+Комментарии к задаче — это автоматически созданный тред (`thread_hash` в
+карточке): читать — `lenza_get_messages(chat_hash=thread_hash)`, писать —
+`lenza_work_add_comment`.
+
 ## Rich Text (`lenza_send_formatted_message`)
 
 Стили задаются списком `styles`. Позицию лучше передавать через `target`
@@ -217,11 +269,16 @@ API, можно запросить и 500 сообщений. Глубина о�
 - **«Скачай вложение»** → `lenza_get_attachments` → `lenza_download_file(url, path)`
 - **«Напомни в чат утром»** → `lenza_schedule_message(chat_hash, text, send_at)`
 - **«Собери рабочую группу»** → `lenza_create_chat` → `lenza_add_users`
+- **«Что у меня в задачах»** → `lenza_work_my("todo")` или `lenza_work_event_count`
+- **«Список задач проекта»** → `lenza_work_list_spaces` → `lenza_work_list(project_id=...)`
+- **«Создай задачу»** → `lenza_work_create(project_id, title, status_id)`
+- **«Прокомментируй задачу»** → `lenza_work_add_comment(work_id, text)`
 
 ## Найденные особенности API
 
 Официальная документация API: https://api.lenzaos.com/doc
-(локальная копия swagger — `docs/lenza_api_swagger.yaml`).
+(локальная копия swagger — `docs/lenza_api_swagger.yaml`). Эндпоинты, которых
+в официальной спеке нет, описаны в `docs/lenza_api_undocumented.yaml`.
 
 - `/user` и `/chat/get` возвращают `{created:[...]}`, не плоский массив.
 - Пагинация сообщений (`/message/{hash}/prev|next|current`) возвращает `{item:[...]}`.
@@ -250,19 +307,37 @@ API, можно запросить и 500 сообщений. Глубина о�
   `settings`, своя роль — в `role`.
 - `lenza_create_chat` возвращает `chat_hash`, а не `hash`. Повторный выход из
   покинутого чата даёт `CHAT_0163 not access`.
+- **Work: создание и редактирование задач не документированы** — это dot-методы
+  `work.addWork` (status_id обязателен), `work.editWork`, `work.addTag`,
+  `work.delTag`, `work.addChecklist`, `work.addProject`, `work.addSpace`,
+  найдены пробами. Время у задач — секунды Unix (у сообщений — микросекунды).
+- **Work: участники проекта и порядок колонок — методы, снятые с трафика
+  веб-клиента** (в swagger их нет, описаны в `docs/lenza_api_undocumented.yaml`):
+  `PUT /work.editProject` (`users` — JSON-список, заменяет состав целиком),
+  `DELETE /work.deleteProjectUser`, `POST /work.saveStatus` (фиксирует порядок
+  колонок; без него новая колонка имеет order=0 и не видна в GUI).
+- Удалённая задача не читается (`not found work`) и не возвращается списком
+  даже с `is_delete=true` — восстановление только по известному id. Повторное
+  удаление — HTTP 400 с картой ошибок по каждой задаче (WORK_0051).
+- `/work/event/group` фактически требует `type` (NEW/SNOOZE/DELETE): default
+  из спеки на сервере не срабатывает (WORK_0084).
+- `/work/project/{id}/export` отдаёт не JSON, а готовый CSV (разделитель «;»).
+- Тред комментариев задачи создаётся автоматически вместе с задачей.
 
 ## Тесты
 
 ```bash
-pytest              # 143 офлайн-теста, без сети и токена
-pytest -m live      # 29 живых проверок против реального API
+pytest              # 204 офлайн-теста, без сети и токена
+pytest -m live      # 39 живых проверок против реального API
 ruff check .
 ```
 
 Живые тесты в обычный прогон не попадают и без токена пропускаются. Пишут они
-только в отведённый тестовый канал и в чаты, которые создают сами, всё
-созданное убирают за собой. Перед запуском откройте `tests/test_live.py` и
-замените `TEST_CHANNEL` и `ALLOWED_USERS` на свои.
+только в отведённый тестовый канал, в чаты, которые создают сами, и в проект-
+песочницу Work, который создают и удаляют сами (`SANDBOX_SPACE` в
+`tests/test_live_work.py`) — всё созданное убирают за собой. Перед запуском
+откройте `tests/test_live.py` и замените `TEST_CHANNEL` и `ALLOWED_USERS` на
+свои, а в `test_live_work.py` — `SANDBOX_SPACE` и `ARSEN`.
 
 CI (GitHub Actions): `ruff` плюс `pytest` на Python 3.10–3.14.
 
@@ -271,4 +346,6 @@ CI (GitHub Actions): `ruff` плюс `pytest` на Python 3.10–3.14.
 - Удаление чата целиком — в API есть только выход из чата (`/chat/{hash}/out`).
 - Сохранённые сообщения (закладки) — в API их нет: `/bookmark` оказался
   парсером превью ссылок, `/message/bookmark` не существует.
+- Work: завершение пунктов чек-листа, архивация задач, редактирование
+  колонок статусов — таких методов в API не нашлось (только добавление).
 - Голосовые, звонки, опросы, боты — за рамками задачи.

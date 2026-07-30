@@ -1,0 +1,123 @@
+openapi: 3.0.3
+info:
+  title: Lenza Work API — эндпоинты, которых нет в официальном swagger
+  version: 1.0.0
+  description: >
+    Дополнение к docs/lenza_api_swagger.yaml: методы, отсутствующие в
+    официальной спецификации. Сняты с трафика веб-клиента Lenza и проверены
+    живыми вызовами против API. Здесь только то, чего нет в swagger, —
+    например `/chat/{hash}/watcher` и `POST /work/status` документированы
+    официально и сюда не входят.
+
+    Прочие недокументированные dot-методы раздела Work (`work.addWork`,
+    `work.editWork`, `work.addProject`, `work.addSpace`, `work.addTag`,
+    `work.delTag`, `work.addChecklist`) найдены пробами; их параметры описаны
+    в README и в docstring'ах lenza/tools_work.py.
+
+servers:
+  - url: https://api.lenzaos.com
+
+paths:
+  /work.editProject:
+    put:
+      tags: [Work]
+      summary: Редактирование проекта, включая состав участников
+      description: >
+        Единственный найденный способ ДОБАВИТЬ участника в проект: параметр
+        `users` принимает JSON-список. ВНИМАНИЕ: список заменяет состав
+        проекта целиком — передавать нужно и текущих участников, иначе они
+        теряют доступ. Роль задаётся флагом: `{"owner": true}` либо
+        `{"user": true}`.
+
+        Документированный `PUT /work/project/{id}/access/user/{user_hash}`
+        только ИЗМЕНЯЕТ права уже существующего участника: для нового
+        отвечает `WORK_0027 not found access`.
+      operationId: editProjectUsers
+      parameters:
+        - name: id
+          in: query
+          required: true
+          description: Идентификатор проекта
+          schema:
+            type: integer
+            example: 265092
+        - name: users
+          in: query
+          required: false
+          description: Полный состав участников проекта, JSON-строка
+          schema:
+            type: string
+            example: '[{"id":"be8b293a-dc02-4ab9-9ded-6abd004ad947","owner":true},{"id":"06389d9e-5693-4f34-8862-c14dee9ca2fa","user":true}]'
+        - name: title
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: description
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Идентификатор проекта в поле response
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  response:
+                    type: integer
+                    example: 265092
+
+  /work.deleteProjectUser:
+    delete:
+      tags: [Work]
+      summary: Исключение участника из проекта
+      description: Убирает запись доступа пользователя к проекту.
+      operationId: deleteProjectUser
+      parameters:
+        - name: project_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: user_id
+          in: query
+          required: true
+          description: Hash пользователя
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: '`response: true` при успехе'
+
+  /work.saveStatus:
+    post:
+      tags: [Work]
+      summary: Сохранение видимого порядка колонок канбан-доски
+      description: >
+        Обязательный второй шаг после `POST /work/status`: созданная колонка
+        получает `order: 0` и не отображается в GUI, пока порядок не
+        зафиксирован. Порядок задаётся последовательностью id в списке.
+        Вызывать и после удаления колонки, чтобы пересобрать нумерацию.
+      operationId: saveStatusOrder
+      parameters:
+        - name: active
+          in: query
+          required: true
+          description: id активных колонок через запятую, в нужном порядке
+          schema:
+            type: string
+            example: '539763,539765'
+        - name: closed
+          in: query
+          required: false
+          description: id закрытых колонок через запятую
+          schema:
+            type: string
+            example: '539764'
+      responses:
+        '200':
+          description: '`response: true` при успехе'
