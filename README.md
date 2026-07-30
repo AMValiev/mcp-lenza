@@ -277,7 +277,8 @@ API, можно запросить и 500 сообщений. Глубина о�
 ## Найденные особенности API
 
 Официальная документация API: https://api.lenzaos.com/doc
-(локальная копия swagger — `docs/lenza_api_swagger.yaml`).
+(локальная копия swagger — `docs/lenza_api_swagger.yaml`). Эндпоинты, которых
+в официальной спеке нет, описаны в `docs/lenza_api_undocumented.yaml`.
 
 - `/user` и `/chat/get` возвращают `{created:[...]}`, не плоский массив.
 - Пагинация сообщений (`/message/{hash}/prev|next|current`) возвращает `{item:[...]}`.
@@ -310,12 +311,11 @@ API, можно запросить и 500 сообщений. Глубина о�
   `work.addWork` (status_id обязателен), `work.editWork`, `work.addTag`,
   `work.delTag`, `work.addChecklist`, `work.addProject`, `work.addSpace`,
   найдены пробами. Время у задач — секунды Unix (у сообщений — микросекунды).
-- **Work: участники проекта и порядок колонок — методы, перехваченные из
-  трафика веб-клиента** (в swagger их нет): `PUT /work.editProject`
-  (`users` — JSON-список, заменяет состав целиком), `DELETE
-  /work.deleteProjectUser`, `POST /work.saveStatus` (фиксирует порядок
-  колонок; без него новая колонка имеет order=0 и не видна в GUI),
-  `POST/DELETE /chat/{thread_hash}/watcher` (подписка на тред задачи).
+- **Work: участники проекта и порядок колонок — методы, снятые с трафика
+  веб-клиента** (в swagger их нет, описаны в `docs/lenza_api_undocumented.yaml`):
+  `PUT /work.editProject` (`users` — JSON-список, заменяет состав целиком),
+  `DELETE /work.deleteProjectUser`, `POST /work.saveStatus` (фиксирует порядок
+  колонок; без него новая колонка имеет order=0 и не видна в GUI).
 - Удалённая задача не читается (`not found work`) и не возвращается списком
   даже с `is_delete=true` — восстановление только по известному id. Повторное
   удаление — HTTP 400 с картой ошибок по каждой задаче (WORK_0051).
