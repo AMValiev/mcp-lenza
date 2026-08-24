@@ -1,13 +1,14 @@
 # MCP-сервер Lenza
 
-MCP-сервер для работы с мессенджером [Lenza](https://lenzaos.com): чтение (чаты,
-сообщения, поиск, активность), запись (отправка, rich text, реакции, треды,
-quote-reply, упоминания), файлы, отложенные сообщения, управление чатами,
-проекты и задачи (Work). 94 инструмента.
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
+[![MCP Specification](https://img.shields.io/badge/MCP-1.0-green.svg)](https://modelcontextprotocol.io)
+
+MCP-сервер для интеграции AI-ассистентов (**Claude Code**, **Antigravity**, **OpenCode**) с корпоративным мессенджером [Lenza](https://lenzaos.com): чтение (чаты, сообщения, поиск, активность), запись (отправка, rich text, реакции, треды, quote-reply, упоминания), файлы, отложенные сообщения, управление чатами, проекты и задачи (Work). 94 инструмента.
 
 ## Установка
 
-### Через AI-агента (Claude Code, OpenCode, Gemini)
+### Через AI-агента (Claude Code, Antigravity, OpenCode)
 
 В репозитории есть пошаговая инструкция для агентов — [INSTALL-AGENT.md](INSTALL-AGENT.md).
 Достаточно сказать агенту: «установи mcp-lenza по инструкции
@@ -51,7 +52,7 @@ pip install -e ".[dev]"   # плюс pytest и ruff
 python server.py
 ```
 
-### Подключение в Claude Code
+### Подключение в AI-клиентах (Claude Code, Antigravity, OpenCode)
 
 ```json
 {
@@ -344,15 +345,17 @@ ruff check .
 песочницу Work, который создают и удаляют сами (`SANDBOX_SPACE` в
 `tests/test_live_work.py`) — всё созданное убирают за собой. Перед запуском
 откройте `tests/test_live.py` и замените `TEST_CHANNEL` и `ALLOWED_USERS` на
-свои, а в `test_live_work.py` — `SANDBOX_SPACE` и `ARSEN`.
+свой, а в `test_live_work.py` — `SANDBOX_SPACE` и `ARSEN`.
 
 CI (GitHub Actions): `ruff` плюс `pytest` на Python 3.10–3.14.
 
-## Не реализовано
+## Безопасность (Security)
 
-- Удаление чата целиком — в API есть только выход из чата (`/chat/{hash}/out`).
-- Сохранённые сообщения (закладки) — в API их нет: `/bookmark` оказался
-  парсером превью ссылок, `/message/bookmark` не существует.
-- Work: архивация задач — метода в API не нашлось. Смена группы колонки
-  (active ↔ closed) тоже: `work.editStatus` меняет только название и цвет.
-- Голосовые, звонки, опросы, боты — за рамками задачи.
+- **Защита токена:** Токен `LENZA_TOKEN` предоставляет полный доступ к вашему аккаунту Lenza API. Никогда не сохраняйте реальный токен в открытый репозиторий.
+- **Хранение секретов:** Файл `config.json` автоматически внесён в `.gitignore`. Для конфигурации используйте переменные окружения (`LENZA_TOKEN`) или создайте локальный `config.json` по шаблону `config.example.json`.
+
+## Лицензия / License
+
+Проект распространяется под лицензией [MIT](LICENSE).
+
+Copyright (c) 2026 Airat Valiev.
