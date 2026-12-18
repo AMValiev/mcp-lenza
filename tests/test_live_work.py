@@ -254,3 +254,29 @@ def test_events_and_my_readable(sandbox):
     assert isinstance(my, dict)
     tabs = tools_work.lenza_work_list_tabs(project_id=sandbox)
     assert tabs and tabs[0]["id"]
+
+
+def test_work_archive_set_time_move_and_fields(temp_work, sandbox, sandbox_statuses):
+    work_id = temp_work["id"]
+    todo, done = sandbox_statuses
+
+    res_time = tools_work.lenza_work_set_time(
+        work_id, date_start="2026-12-20", date_end="2026-12-25",
+    )
+    assert res_time["date_start"] and res_time["date_end"]
+
+    tools_work.lenza_work_move(work_id, sandbox, done)
+    assert tools_work.lenza_work_get(work_id)["status_id"] == done
+    tools_work.lenza_work_move(work_id, sandbox, todo)
+
+    assert tools_work.lenza_work_archive(work_id)["archived"] is True
+    assert tools_work.lenza_work_archive(work_id, restore=True)["archived"] is False
+
+    added = tools_work.lenza_work_add_project_field(
+        sandbox, "MCP автополе", "TEXT", is_required=False,
+    )
+    field_id = added.get("id")
+    assert field_id
+    fields = tools_work.lenza_work_get_project_fields(sandbox)
+    assert any(f.get("id") == field_id for f in fields)
+    tools_work.lenza_work_edit_project_field(field_id, title="MCP автополе 2")

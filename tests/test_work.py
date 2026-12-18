@@ -24,7 +24,7 @@ def api(monkeypatch):
         monkeypatch.setattr(client, verb, make(verb.upper()))
 
     def request(method, path, *, params=None, json_body=None, data=None,
-                files=None):
+                files=None, retries=None):
         calls.append((method, path, params or json_body))
         return responses.get((method, path), {})
 
@@ -633,3 +633,126 @@ def test_export_requires_existing_folder(api, monkeypatch, tmp_path):
     with pytest.raises(client.LenzaError, match="Папка не существует"):
         tools_work.lenza_work_export_project(
             264932, str(tmp_path / "нет" / "такой" / "x.csv"))
+
+
+# ---------- Новые операции Work (v1.4.0) ----------
+
+
+def test_save_status_order_falls_back_when_no_closed_columns(api):
+    import json as j
+
+    calls, responses = api
+    responses[("GET", "/work/project/264932")] = {
+        "id": 264932,
+        "status": {
+            "active": [
+                {"id": 10, "title": "Бэклог", "color": "blue_1"},
+                {"id": 11, "title": "В работе"},
+            ],
+            "closed": [],
+        },
+    }
+    tools_work._save_status_order(264932)
+    assert not any(c[1] == "/work.saveStatus" for c in calls)
+    put = next(c for c in calls if c == (
+        "PUT", "/work/status", calls[1][2]
+    ))
+    sent = j.loads(put[2]["status"])
+    assert sent == [
+        {"id": 10, "title": "Бэклог", "status": "active",
+         "position": 0, "color": "blue_1"},
+        {"id": 11, "title": "В работе", "status": "active", "position": 1},
+    ]
+
+
+def test_work_move_and_archive(api):
+    calls, _ = api
+    out = tools_work.lenza_work_move(61425, 265093, 539777)
+    assert out == {"work_id": 61425, "project_id": 265093, "status_id": 539777}
+    assert ("PUT", "/work.moveWork",
+            {"id": 61425, "project_id": 265093, "status_id": 539777}) in calls
+
+    out_arch = tools_work.lenza_work_archive(61425)
+    out_rest = tools_work.lenza_work_archive(61425, restore=True)
+    assert out_arch == {"work_id": 61425, "archived": True}
+    assert out_rest == {"work_id": 61425, "archived": False}
+    assert ("PUT", "/work.setWorkArchive", {"id": 61425}) in calls
+    assert ("PUT", "/work.setWorkUnArchive", {"id": 61425}) in calls
+
+
+def test_work_set_time(api):
+    calls, _ = api
+    out = tools_work.lenza_work_set_time(
+        61425, date_start="2026-12-20", date_end=1797984000,
+        with_start_time=True,
+    )
+    assert out["work_id"] == 61425
+    assert out["date_end"] == 1797984000
+    call = next(c for c in calls if c[1] == "/work.setTime")
+    assert call[2]["date_start_time"] == "true"
+    assert call[2]["date_end_time"] == "false"
+
+    with pytest.raises(client.LenzaError, match="Задайте"):
+        tools_work.lenza_work_set_time(61425)
+
+
+def test_work_project_fields_crud(api):
+    calls, responses = api
+    responses[("GET", "/work.getProjectField")] = [
+        {"id": "F1", "title": "Бюджет", "type": "MONEY"}
+    ]
+    responses[("POST", "/work.addProjectField")] = "F2"
+    fields = tools_work.lenza_work_get_project_fields(264932)
+    assert fields[0]["id"] == "F1"
+
+    added = tools_work.lenza_work_add_project_field(
+        264932, "Сумма", "money", is_required=True,
+        range_min=0, range_max=1000, money_code="rub",
+    )
+    assert added == {"id": "F2"}
+    add_call = next(c for c in calls if c[1] == "/work.addProjectField")
+    assert add_call[2]["type"] == "MONEY"
+    assert add_call[2]["is_required"] == "true"
+    assert add_call[2]["money_code"] == "RUB"
+
+    tools_work.lenza_work_edit_project_field("F2", title="Итог", is_required=False)
+    assert ("PUT", "/work.setProjectField",
+            {"id": "F2", "title": "Итог", "is_required": "false"}) in calls
+
+    with pytest.raises(client.LenzaError, match="неизвестен"):
+        tools_work.lenza_work_add_project_field(264932, "Поле", "BAD_TYPE")
+    with pytest.raises(client.LenzaError, match="Нечего менять"):
+        tools_work.lenza_work_edit_project_field("F2")
+
+
+def test_work_delete_verifies_after_post_commit_500(api, monkeypatch):
+    def req(method, path, *, params=None, retries=None, **kw):
+        assert retries == 1
+        raise client.LenzaError("OTHER_0001 [DELETE /work/item/delete]: The request failed")
+
+    def fake_get(path, params=None):
+        raise client.LenzaError("0 [GET /work/work/61557]: not found work")
+
+    monkeypatch.setattr(client, "request", req)
+    monkeypatch.setattr(client, "get", fake_get)
+    assert tools_work.lenza_work_delete([61557]) == {"updated": [61557]}
+
+
+def test_work_delete_reraises_500_if_still_exists(api, monkeypatch):
+    def req(method, path, *, params=None, retries=None, **kw):
+        raise client.LenzaError("HTTP 500 [DELETE /work/item/delete]: fail")
+
+    monkeypatch.setattr(client, "request", req)
+    monkeypatch.setattr(client, "get", lambda path, params=None: {"id": 61557})
+    with pytest.raises(client.LenzaError, match="HTTP 500"):
+        tools_work.lenza_work_delete([61557])
+
+
+def test_work_restore_verifies_after_post_commit_500(api, monkeypatch):
+    def req(method, path, *, params=None, retries=None, **kw):
+        assert retries == 1
+        raise client.LenzaError("OTHER_0001 [PUT /work/item/restore]: The request failed")
+
+    monkeypatch.setattr(client, "request", req)
+    monkeypatch.setattr(client, "get", lambda path, params=None: {"id": 61557})
+    assert tools_work.lenza_work_restore([61557]) == {"updated": [61557]}

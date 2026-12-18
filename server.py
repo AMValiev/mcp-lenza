@@ -9,9 +9,14 @@
   client      — HTTP-слой, retry, ошибки, кэш
   parsing     — нормализация ответов, rich text, упоминания
   app         — экземпляр FastMCP и общие помощники
-  tools_read  — инструменты чтения
-  tools_write — инструменты записи
-  tools_files — загрузка, отправка и скачивание файлов
+  tools_read     — инструменты чтения
+  tools_write    — инструменты записи
+  tools_messages — отдельные сообщения, отложенные, черновики
+  tools_chats    — управление чатами и каналами
+  tools_files    — загрузка, отправка и скачивание файлов
+  tools_threads  — треды и подписки
+  tools_polls    — опросы в сообщениях
+  tools_work     — проекты и задачи (Work)
 """
 
 import logging
@@ -33,7 +38,9 @@ from lenza import (  # noqa: E402,F401
     tools_chats,
     tools_files,
     tools_messages,
+    tools_polls,
     tools_read,
+    tools_threads,
     tools_work,
     tools_write,
 )

@@ -44,10 +44,17 @@ def _send(chat_hash, content, extra=None):
     return client.post("/message", body)
 
 
+PRIORITIES = ("normal", "low", "critical")
+
+
 @mcp.tool()
 def lenza_send_message(chat_hash: str, text: str,
                        attachment_hashes: list[str] | None = None,
-                       mentions: list[dict] | str | None = None) -> dict:
+                       mentions: list[dict] | str | None = None,
+                       priority: str | None = None,
+                       tag_names: list[str] | None = None,
+                       spoilers: list[str] | None = None,
+                       preserve_draft: bool = False) -> dict:
     """Отправить сообщение в чат с разметкой HTML или Markdown.
 
     HTML: <b>жирный</b>, <i>курсив</i>, <u>подчёркнутый</u>, <s>зачёркнутый</s>,
@@ -62,10 +69,29 @@ def lenza_send_message(chat_hash: str, text: str,
     в тексте, при отсутствии дописывается в конец. Метка должна совпадать с
     текстом ЦЕЛИКОМ: при "@Арсен" в слове «@Арсена» хвост останется вне
     упоминания. Принимается и JSON-строкой.
+
+    priority: normal | low (без звука) | critical (пробивает DND).
+    tag_names — имена тегов без «#»; spoilers — UUID вложений под спойлер.
+    preserve_draft — сохранить текущий черновик чата после отправки.
     """
     clean, content = parsing.build_content(chat_hash, text, mentions)
-    extra = {"attachments": attachment_hashes} if attachment_hashes else None
-    return _send(chat_hash, content, extra)
+    extra = {}
+    if attachment_hashes:
+        extra["attachments"] = attachment_hashes
+    if priority:
+        prio = priority.lower()
+        if prio not in PRIORITIES:
+            raise client.LenzaError(
+                f"priority {priority!r} неизвестен, ожидается: "
+                f"{', '.join(PRIORITIES)}")
+        extra["priority"] = prio
+    if tag_names:
+        extra["tag_names"] = tag_names
+    if spoilers:
+        extra["spoilers"] = spoilers
+    if preserve_draft:
+        extra["preserve_draft"] = True
+    return _send(chat_hash, content, extra or None)
 
 
 def _style_entity(text, style, cursor):
@@ -259,11 +285,21 @@ def lenza_read_mention(message_hash: str) -> dict:
 
 
 @mcp.tool()
-def lenza_edit_message(message_hash: str, new_text: str) -> dict:
-    """Редактировать своё сообщение. Разметка как в lenza_send_message."""
+def lenza_edit_message(message_hash: str, new_text: str,
+                       tag_names: list[str] | None = None,
+                       spoilers: list[str] | None = None) -> dict:
+    """Редактировать своё сообщение. Разметка как в lenza_send_message.
+
+    tag_names — новый список тегов сообщения без «#» (полная замена);
+    spoilers — UUID вложений, скрываемых спойлером.
+    """
     clean, entities = parsing.parse_markup(new_text)
-    return client.patch(f"/message/{message_hash}",
-                        {"content": parsing.content_json(clean, entities)})
+    body = {"content": parsing.content_json(clean, entities)}
+    if tag_names is not None:
+        body["tag_names"] = tag_names
+    if spoilers:
+        body["spoilers"] = spoilers
+    return client.patch(f"/message/{message_hash}", body)
 
 
 @mcp.tool()

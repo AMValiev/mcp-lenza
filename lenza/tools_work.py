@@ -687,6 +687,40 @@ def lenza_work_delete_checklist(checklist_id: int) -> dict:
     return {"deleted_checklist": checklist_id}
 
 
+def _work_delete_or_restore(work_ids, *, restore: bool) -> dict:
+    """Удаление/восстановление задач без ретраев с проверкой при post-commit 500."""
+    method, path = (
+        ("PUT", "/work/item/restore") if restore
+        else ("DELETE", "/work/item/delete")
+    )
+    try:
+        data = client.request(
+            method, path, params={"works": _csv(work_ids)}, retries=1,
+        )
+        return _check_item_result(data, work_ids)
+    except client.LenzaError as err:
+        text = str(err)
+        if not any(tag in text for tag in ("OTHER_0001", "HTTP 500", "Сетевая ошибка")):
+            raise
+        for wid in work_ids:
+            if restore:
+                try:
+                    card = client.get(f"/work/work/{wid}")
+                except client.LenzaError:
+                    raise err from None
+                if not isinstance(card, dict) or not card.get("id"):
+                    raise err from None
+            else:
+                try:
+                    client.get(f"/work/work/{wid}")
+                except client.LenzaError as get_err:
+                    if "not found work" not in str(get_err).lower():
+                        raise err from None
+                else:
+                    raise err from None
+        return {"updated": list(work_ids)}
+
+
 @mcp.tool()
 def lenza_work_delete(work_ids: list[int]) -> dict:
     """Удалить задачи. Задача перестаёт читаться и листиться, но
@@ -697,8 +731,7 @@ def lenza_work_delete(work_ids: list[int]) -> dict:
     """
     if not work_ids:
         raise client.LenzaError("Не указаны задачи")
-    data = client.delete("/work/item/delete", {"works": _csv(work_ids)})
-    return _check_item_result(data, work_ids)
+    return _work_delete_or_restore(work_ids, restore=False)
 
 
 @mcp.tool()
@@ -706,9 +739,7 @@ def lenza_work_restore(work_ids: list[int]) -> dict:
     """Восстановить удалённые задачи."""
     if not work_ids:
         raise client.LenzaError("Не указаны задачи")
-    data = client.put("/work/item/restore",
-                      params={"works": _csv(work_ids)})
-    return _check_item_result(data, work_ids)
+    return _work_delete_or_restore(work_ids, restore=True)
 
 
 @mcp.tool()
@@ -741,17 +772,38 @@ def _save_status_order(project_id):
     """POST /work.saveStatus — фиксирует видимый порядок колонок на доске.
 
     Без этого вызова новая колонка остаётся с order=0 и не отображается
-    в GUI Lenza (метод перехвачен из трафика веб-клиента, в swagger его нет).
-    Порядок задаётся последовательностью id в CSV.
+    в GUI Lenza (в swagger указан PUT, но сервер принимает только POST,
+    а пустой параметр closed отклоняет с ошибкой `close is null`).
+    При отсутствии закрытых колонок используется fallback PUT /work/status.
     """
     card = client.get(f"/work/project/{project_id}")
     st = card.get("status") or {}
-    ids = {g: [s["id"] for s in parsing.as_dicts(st.get(g)) if s.get("id")]
-           for g in ("active", "closed")}
-    params = {"active": _csv(ids["active"]) or ""}
-    if ids["closed"]:
-        params["closed"] = _csv(ids["closed"])
-    client.request("POST", "/work.saveStatus", params=params)
+    active_list = parsing.as_dicts(st.get("active"))
+    closed_list = parsing.as_dicts(st.get("closed"))
+    active_ids = [s["id"] for s in active_list if s.get("id")]
+    closed_ids = [s["id"] for s in closed_list if s.get("id")]
+    if closed_ids:
+        params = {"active": _csv(active_ids) or "", "closed": _csv(closed_ids)}
+        client.request("POST", "/work.saveStatus", params=params)
+        return
+    if active_ids:
+        payload = []
+        for idx, s in enumerate(active_list):
+            if not s.get("id"):
+                continue
+            item = {
+                "id": s["id"],
+                "title": s.get("title") or "",
+                "status": "active",
+                "position": idx,
+            }
+            if s.get("color"):
+                item["color"] = s["color"]
+            payload.append(item)
+        client.request(
+            "PUT", "/work/status",
+            params={"status": json.dumps(payload, ensure_ascii=False)},
+        )
 
 
 @mcp.tool()
@@ -1030,3 +1082,132 @@ def lenza_work_mark_event(event_id: str | int, action: str = "read",
     else:
         client.delete(path, params)
     return {"event_id": str(event_id), "action": action}
+
+
+# ---------- Новые операции Work (v1.4.0) ----------
+
+WORK_FIELD_TYPES = (
+    "DROPDOWN", "TEXT", "TEXT_LONG", "EMAIL", "PHONE", "FILE", "MONEY",
+    "COORDINATE", "RATING", "USER_PROJECT", "USER_COMPANY", "USER_CONTACT",
+    "CHECKBOX", "TIME", "RANGE", "PROGRESS_DONE", "PROGRESS_CLOSED",
+)
+
+
+@mcp.tool()
+def lenza_work_move(work_id: int, project_id: int, status_id: int) -> dict:
+    """Перенести задачу в другой проект и статус (колонку)."""
+    client.request(
+        "PUT", "/work.moveWork",
+        params={"id": work_id, "project_id": project_id, "status_id": status_id},
+    )
+    return {"work_id": work_id, "project_id": project_id, "status_id": status_id}
+
+
+@mcp.tool()
+def lenza_work_archive(work_id: int, restore: bool = False) -> dict:
+    """Отправить задачу в архив или достать обратно (restore=True)."""
+    path = "/work.setWorkUnArchive" if restore else "/work.setWorkArchive"
+    client.request("PUT", path, params={"id": work_id})
+    return {"work_id": work_id, "archived": not restore}
+
+
+@mcp.tool()
+def lenza_work_set_time(work_id: int,
+                        date_start: str | int | None = None,
+                        date_end: str | int | None = None,
+                        with_start_time: bool = False,
+                        with_end_time: bool = False) -> dict:
+    """Задать интервал дат начала и окончания задачи (ГГГГ-ММ-ДД или Unix)."""
+    if date_start is None and date_end is None:
+        raise client.LenzaError("Задайте date_start и/или date_end")
+    params = {
+        "id": work_id,
+        "date_start_time": str(bool(with_start_time)).lower(),
+        "date_end_time": str(bool(with_end_time)).lower(),
+    }
+    if date_start is not None:
+        params["date_start"] = _parse_deadline(date_start)
+    if date_end is not None:
+        params["date_end"] = _parse_deadline(date_end)
+    client.request("PUT", "/work.setTime", params=params)
+    return {"work_id": work_id,
+            "date_start": params.get("date_start"),
+            "date_end": params.get("date_end")}
+
+
+@mcp.tool()
+def lenza_work_get_project_fields(project_id: int) -> list:
+    """Список пользовательских (custom) полей проекта."""
+    data = client.request("GET", "/work.getProjectField",
+                          params={"project_id": project_id})
+    return parsing.as_dicts(data)
+
+
+@mcp.tool()
+def lenza_work_add_project_field(project_id: int, title: str,
+                                 field_type: str,
+                                 is_required: bool = False,
+                                 is_multiple: bool = False,
+                                 range_min: float | None = None,
+                                 range_max: float | None = None,
+                                 money_code: str | None = None) -> dict:
+    """Создать пользовательское поле в проекте.
+
+    field_type: DROPDOWN | TEXT | TEXT_LONG | EMAIL | PHONE | FILE | MONEY |
+    COORDINATE | RATING | USER_PROJECT | USER_COMPANY | USER_CONTACT |
+    CHECKBOX | TIME | RANGE | PROGRESS_DONE | PROGRESS_CLOSED.
+    """
+    if not title.strip():
+        raise client.LenzaError("Название поля не может быть пустым")
+    ft = (field_type or "").upper()
+    if ft not in WORK_FIELD_TYPES:
+        raise client.LenzaError(
+            f"field_type {field_type!r} неизвестен, ожидается: "
+            f"{', '.join(WORK_FIELD_TYPES)}")
+    params = {
+        "project_id": project_id,
+        "title": title,
+        "type": ft,
+        "is_required": str(bool(is_required)).lower(),
+        "is_multiple": str(bool(is_multiple)).lower(),
+    }
+    if range_min is not None:
+        params["range_min"] = range_min
+    if range_max is not None:
+        params["range_max"] = range_max
+    if money_code:
+        params["money_code"] = money_code.upper()
+    data = client.request("POST", "/work.addProjectField", params=params)
+    if isinstance(data, str):
+        return {"id": data}
+    return data if isinstance(data, dict) else {"result": data}
+
+
+@mcp.tool()
+def lenza_work_edit_project_field(field_id: str,
+                                  title: str | None = None,
+                                  is_required: bool | None = None,
+                                  is_multiple: bool | None = None,
+                                  range_min: float | None = None,
+                                  range_max: float | None = None,
+                                  money_code: str | None = None) -> dict:
+    """Изменить настройки пользовательского поля проекта по его UUID."""
+    params = {"id": field_id}
+    if title is not None:
+        if not title.strip():
+            raise client.LenzaError("Название поля не может быть пустым")
+        params["title"] = title
+    if is_required is not None:
+        params["is_required"] = str(bool(is_required)).lower()
+    if is_multiple is not None:
+        params["is_multiple"] = str(bool(is_multiple)).lower()
+    if range_min is not None:
+        params["range_min"] = range_min
+    if range_max is not None:
+        params["range_max"] = range_max
+    if money_code:
+        params["money_code"] = money_code.upper()
+    if len(params) == 1:
+        raise client.LenzaError("Нечего менять: задайте хотя бы один параметр")
+    data = client.request("PUT", "/work.setProjectField", params=params)
+    return data if isinstance(data, dict) else {"field_id": field_id, "updated": True}

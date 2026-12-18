@@ -20,7 +20,7 @@ def api(monkeypatch):
             return responses.get((method, path), {})
         return fn
 
-    for verb in ("get", "post", "delete", "put"):
+    for verb in ("get", "post", "delete", "put", "patch"):
         monkeypatch.setattr(client, verb, make(verb.upper()))
     return calls, responses
 
@@ -40,7 +40,37 @@ def test_create_chat_sends_type_and_title(api, cache_flushed):
     out = tools_chats.lenza_create_chat("Тест", "group", "описание")
     assert out["chat_hash"] == "C1"
     body = calls[0][2]
-    assert body == {"title": "Тест", "type": "group", "description": "описание"}
+    assert body == {
+        "title": "Тест",
+        "type": "group",
+        "description": "описание",
+        "to_users": [],
+        "is_voice": False,
+        "is_company": False,
+    }
+
+
+def test_create_chat_prefers_channel_section_over_starred(api, cache_flushed):
+    calls, resp = api
+    resp[("POST", "/chat")] = {"hash": "C1", "title": "Канал", "type": "group"}
+    resp[("GET", "/section")] = [
+        {"id": "S_STAR", "type": "STARRED"},
+        {"id": "S_CHAN", "type": "CHANNEL"},
+    ]
+    tools_chats.lenza_create_chat(
+        "Канал", "channel", section_id=None, avatar_hash="AV1"
+    )
+    assert calls[0][2]["avatar_hash"] == "AV1"
+    assert ("PUT", "/section/S_CHAN/C1", None) in calls
+
+
+def test_create_chat_uses_explicit_section_id(api, cache_flushed):
+    calls, resp = api
+    resp[("POST", "/chat")] = {"hash": "C1", "title": "Гр", "type": "group"}
+    tools_chats.lenza_create_chat("Гр", section_id="S_CUSTOM")
+    assert calls[0][2]["section_id"] == "S_CUSTOM"
+    assert ("PUT", "/section/S_CUSTOM/C1", None) in calls
+    assert not any(c[1] == "/section" for c in calls)
 
 
 def test_create_chat_adds_users_in_one_call(api, cache_flushed):
@@ -95,6 +125,14 @@ def test_remove_user_deletes_by_users_param(api):
     assert calls == [("DELETE", "/chat/C1/user", {"users": "U1"})]
 
 
+def test_delete_chat_flushes_cache(api, cache_flushed):
+    calls, _ = api
+    out = tools_chats.lenza_delete_chat("C1")
+    assert calls == [("DELETE", "/chat/C1/delete", None)]
+    assert out == {"chat_hash": "C1", "deleted": True}
+    assert cache_flushed == [True]
+
+
 def test_set_title_rejects_empty(api):
     with pytest.raises(client.LenzaError, match="пустым"):
         tools_chats.lenza_set_chat_title("C1", "  ")
@@ -104,15 +142,16 @@ def test_set_title_and_description(api):
     calls, _ = api
     tools_chats.lenza_set_chat_title("C1", "Новое")
     tools_chats.lenza_set_chat_description("C1", "Описание")
-    assert calls == [("PUT", "/chat/C1/title", {"title": "Новое"}),
-                     ("PUT", "/chat/C1/description",
-                      {"description": "Описание"})]
+    assert calls == [
+        ("PATCH", "/chat/C1", {"title": "Новое"}),
+        ("PATCH", "/chat/C1", {"description": "Описание"}),
+    ]
 
 
 def test_description_can_be_cleared(api):
     calls, _ = api
     tools_chats.lenza_set_chat_description("C1", "")
-    assert calls[0][2] == {"description": ""}
+    assert calls == [("PATCH", "/chat/C1", {"description": ""})]
 
 
 def test_settings_read_nested_block(api):

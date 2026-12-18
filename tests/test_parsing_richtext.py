@@ -194,8 +194,8 @@ def test_offsets_in_utf16_units():
 
     def u16_slice(e):
         raw = text.encode("utf-16-le")
-        o, l = e["offset"], e["length"]
-        return raw[o * 2:(o + l) * 2].decode("utf-16-le")
+        o, length = e["offset"], e["length"]
+        return raw[o * 2:(o + length) * 2].decode("utf-16-le")
 
     assert u16_slice(ents[parsing.BOLD]) == "жир"
     assert u16_slice(ents[parsing.LINK]) == "ссылка"
@@ -262,5 +262,5 @@ def test_mention_offset_after_emoji():
     parsed = json.loads(body)
     raw = parsed["text"].encode("utf-16-le")
     m = [e for e in parsed["entities"] if e["type"] == "MENTION"][0]
-    o, l = m["offset"], m["length"]
-    assert raw[o * 2:(o + l) * 2].decode("utf-16-le") == "@Арсен"
+    o, length = m["offset"], m["length"]
+    assert raw[o * 2:(o + length) * 2].decode("utf-16-le") == "@Арсен"

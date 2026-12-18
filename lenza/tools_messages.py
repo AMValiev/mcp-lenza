@@ -82,23 +82,38 @@ def lenza_get_message_history(message_hash: str) -> list:
 
 
 @mcp.tool()
-def lenza_schedule_message(chat_hash: str, text: str, send_at: int) -> dict:
+def lenza_schedule_message(chat_hash: str, text: str,
+                           send_at: int | None = None,
+                           send_type: str = "TIME",
+                           spoilers: list[str] | None = None) -> dict:
     """Отложить отправку сообщения.
 
-    send_at — Unix-время в СЕКУНДАХ, когда сообщение уйдёт в чат.
+    send_type: TIME (по времени send_at, по умолчанию) или ONLINE (когда
+    собеседник появится в сети). send_at — Unix-время в СЕКУНДАХ.
     Список отложенных — lenza_get_scheduled, отмена — lenza_cancel_scheduled.
     """
+    st = (send_type or "TIME").upper()
+    if st not in ("TIME", "ONLINE"):
+        raise client.LenzaError(
+            f"send_type {send_type!r} неизвестен, ожидается: TIME, ONLINE")
+    if st == "TIME" and send_at is None:
+        raise client.LenzaError("При send_type='TIME' обязателен send_at")
+
     _, content = parsing.build_content(chat_hash, text, None)
-    data = client.post("/message/scheduled", {
-        "subject_hash": chat_hash,
-        "message": content,
-        "send_at": int(send_at),
-    })
+    body = {"subject_hash": chat_hash, "message": content}
+    if send_at is not None:
+        body["send_at"] = int(send_at)
+    if st != "TIME":
+        body["send_type"] = st
+    if spoilers:
+        body["spoilers"] = spoilers
+
+    data = client.post("/message/scheduled", body)
     result = data if isinstance(data, dict) else {}
     return {
         # отложенное идентифицируется полем id, поля hash у него нет
         "scheduled_hash": result.get("id"),
-        "send_at": parsing.ts_to_iso(result.get("send_at") or int(send_at)),
+        "send_at": parsing.ts_to_iso(result.get("send_at") or send_at),
         "chat_hash": chat_hash,
         "text": parsing.message_text(result),
     }

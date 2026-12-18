@@ -254,10 +254,10 @@ def to_u16_offsets(text, entities):
     out = []
     for e in entities:
         o = int(e.get("offset", 0))
-        l = int(e.get("length", 0))
+        length = int(e.get("length", 0))
         item = dict(e)
         item["offset"] = u16_len(text[:o])
-        item["length"] = u16_len(text[o:o + l])
+        item["length"] = u16_len(text[o:o + length])
         out.append(item)
     return out
 

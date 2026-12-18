@@ -14,12 +14,16 @@ CHAT_TYPES = ("group", "channel", "forum_public", "forum_private")
 @mcp.tool()
 def lenza_create_chat(title: str, chat_type: str = "group",
                       description: str = "",
-                      user_hashes: list[str] | None = None) -> dict:
+                      user_hashes: list[str] | None = None,
+                      section_id: str | None = None,
+                      avatar_hash: str | None = None) -> dict:
     """Создать чат и сразу добавить участников.
 
     chat_type: group (обычная группа), channel (канал, пишут админы),
     forum_public / forum_private (форум).
     user_hashes — кого добавить; себя добавлять не нужно.
+    section_id — ID секции/папки; по умолчанию секция CHANNEL.
+    avatar_hash — hash загруженного аватара чата.
     """
     if chat_type not in CHAT_TYPES:
         raise client.LenzaError(
@@ -28,15 +32,49 @@ def lenza_create_chat(title: str, chat_type: str = "group",
     if not title.strip():
         raise client.LenzaError("Название чата не может быть пустым")
 
-    body = {"title": title, "type": chat_type}
+    # В Lenza v5.0 каналы и группы создаются единым методом type="group";
+    # прямой тип "channel" блокируется бэкендом (ошибка CHAT_0138).
+    api_type = "group" if chat_type == "channel" else chat_type
+    body = {
+        "title": title,
+        "type": api_type,
+        "to_users": [],
+        "is_voice": False,
+        "is_company": False,
+    }
     if description:
         body["description"] = description
+    if section_id:
+        body["section_id"] = section_id
+    if avatar_hash:
+        body["avatar_hash"] = avatar_hash
 
     data = client.post("/chat", body)
     invalidate_chats()  # иначе новый чат не видно в списке до минуты
     chat = data.get("item") if isinstance(data, dict) else None
     chat = chat if isinstance(chat, dict) else (data or {})
     chat_hash = chat.get("hash")
+
+    # Привязка к секции пользователя: сначала ищем CHANNEL, а не STARRED (sections[0])
+    if chat_hash:
+        try:
+            sec_id = section_id or chat.get("section_id")
+            if not sec_id:
+                sections = client.get("/section")
+                if isinstance(sections, list) and sections:
+                    ch_sec = next(
+                        (s for s in sections
+                         if isinstance(s, dict) and s.get("type") == "CHANNEL"),
+                        None,
+                    )
+                    first = ch_sec or (
+                        sections[0] if isinstance(sections[0], dict) else None
+                    )
+                    sec_id = first.get("id") if first else None
+            if sec_id:
+                client.put(f"/section/{sec_id}/{chat_hash}")
+        except client.LenzaError:
+            pass
 
     added = []
     if chat_hash and user_hashes:
@@ -69,7 +107,7 @@ def lenza_remove_user(chat_hash: str, user_hash: str) -> dict:
 
 @mcp.tool()
 def lenza_leave_chat(chat_hash: str) -> dict:
-    """Покинуть чат от своего имени.
+    """Покинуть чат/группу от своего имени (DELETE /chat/{hash}/out).
 
     Необратимо: вернуться самостоятельно нельзя, потребуется приглашение.
     Вызывать только по явной просьбе.
@@ -80,18 +118,30 @@ def lenza_leave_chat(chat_hash: str) -> dict:
 
 
 @mcp.tool()
+def lenza_delete_chat(chat_hash: str) -> dict:
+    """Полностью УДАЛИТЬ канал или группу целиком (DELETE /chat/{hash}/delete).
+
+    Необратимо: удаляет канал/группу для ВСЕХ участников.
+    Вызывать только по явной просьбе пользователя.
+    """
+    client.delete(f"/chat/{chat_hash}/delete")
+    invalidate_chats()
+    return {"chat_hash": chat_hash, "deleted": True}
+
+
+@mcp.tool()
 def lenza_set_chat_title(chat_hash: str, title: str) -> dict:
     """Переименовать чат. Новое название видят все участники."""
     if not title.strip():
         raise client.LenzaError("Название чата не может быть пустым")
-    client.put(f"/chat/{chat_hash}/title", {"title": title})
+    client.patch(f"/chat/{chat_hash}", {"title": title})
     return {"chat_hash": chat_hash, "title": title}
 
 
 @mcp.tool()
 def lenza_set_chat_description(chat_hash: str, description: str) -> dict:
     """Изменить описание чата. Пустая строка — убрать описание."""
-    client.put(f"/chat/{chat_hash}/description", {"description": description})
+    client.patch(f"/chat/{chat_hash}", {"description": description})
     return {"chat_hash": chat_hash, "description": description}
 
 

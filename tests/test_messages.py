@@ -27,7 +27,7 @@ def api(monkeypatch):
             return responses.get((method, path), {})
         return fn
 
-    for verb in ("get", "post", "delete", "put"):
+    for verb in ("get", "post", "delete", "put", "patch"):
         monkeypatch.setattr(client, verb, make(verb.upper()))
     return calls, responses
 
@@ -159,3 +159,93 @@ def test_drafts_report_chat_and_text(api):
     out = tools_messages.lenza_get_drafts()
     assert out[0]["chat_hash"] == "CH"
     assert out[0]["text"] == "недописанное"
+
+
+def test_schedule_online_without_send_at(api):
+    calls, resp = api
+    resp[("POST", "/message/scheduled")] = {"id": "S2", "message": _content("привет")}
+    out = tools_messages.lenza_schedule_message(
+        "CH", "привет", send_type="online", spoilers=["F1"]
+    )
+    assert out["scheduled_hash"] == "S2"
+    assert out["send_at"] is None
+    body = calls[0][2]
+    assert body["send_type"] == "ONLINE"
+    assert body["spoilers"] == ["F1"]
+    assert "send_at" not in body
+
+
+def test_schedule_validates_send_type_and_time(api):
+    with pytest.raises(client.LenzaError, match="send_type"):
+        tools_messages.lenza_schedule_message("CH", "x", send_type="LATER")
+    with pytest.raises(client.LenzaError, match="send_at"):
+        tools_messages.lenza_schedule_message("CH", "x")
+
+
+def test_send_and_edit_new_params(api):
+    from lenza import tools_read, tools_write
+
+    calls, resp = api
+    resp[("POST", "/message")] = {"hash": "M1"}
+    tools_write.lenza_send_message(
+        "CH", "привет", priority="low", tag_names=["urgent"],
+        spoilers=["F1"], preserve_draft=True,
+    )
+    body = next(c[2] for c in calls if c[0] == "POST" and c[1] == "/message")
+    assert body["priority"] == "low"
+    assert body["tag_names"] == ["urgent"]
+    assert body["spoilers"] == ["F1"]
+    assert body["preserve_draft"] is True
+
+    tools_write.lenza_edit_message("M1", "исправлено", tag_names=[], spoilers=["F2"])
+    patch_body = next(c[2] for c in calls if c[0] == "PATCH")
+    assert patch_body["tag_names"] == []
+    assert patch_body["spoilers"] == ["F2"]
+
+    with pytest.raises(client.LenzaError, match="priority"):
+        tools_write.lenza_send_message("CH", "x", priority="ultra")
+
+    tools_read.lenza_get_attachments("CH", before=10, order="desc")
+    tools_read.lenza_get_chat_links("CH", order="asc")
+    tools_read.lenza_search_messages("привет", chat_hash="CH", search_by_thread=False)
+    assert ("GET", "/chat/CH/attachments",
+            {"limit": 50, "before": 10, "order": "DESC"}) in calls
+    assert ("GET", "/chat/CH/links", {"order": "ASC"}) in calls
+    assert ("GET", "/search/chat/CH",
+            {"s": "привет", "limit": 20, "searchByThread": "false"}) in calls
+
+    with pytest.raises(client.LenzaError, match="минимум 3"):
+        tools_read.lenza_search_messages("а")
+    tools_read.lenza_search_messages("а", chat_hash="CH")
+
+
+def test_search_messages_fast_and_by_hashes(api):
+    from lenza import tools_read
+
+    calls, resp = api
+    resp[("GET", "/search/message-new")] = {
+        "items": [{"hash": "M1", "message": _content("нашлось"),
+                   "created_at_ms": 1785000000000000}],
+        "has_more": True,
+    }
+    out = tools_read.lenza_search_messages_fast("наш", scope="private", before="M0")
+    assert out["has_more"] is True
+    assert out["messages"][0]["hash"] == "M1"
+    assert ("GET", "/search/message-new",
+            {"s": "наш", "limit": 20, "offset": 0,
+             "scope": "private", "before": "M0"}) in calls
+
+    with pytest.raises(client.LenzaError, match="минимум 3"):
+        tools_read.lenza_search_messages_fast("ab")
+    with pytest.raises(client.LenzaError, match="scope"):
+        tools_read.lenza_search_messages_fast("abc", scope="public")
+
+    resp[("GET", "/messages")] = [
+        {"hash": "M1", "message": _content("один"),
+         "created_at_ms": 1785000000000000}
+    ]
+    msgs = tools_read.lenza_get_messages_by_hashes(["M1", "M2"])
+    assert msgs[0]["text"] == "один"
+    assert ("GET", "/messages", {"ids": "M1,M2"}) in calls
+    with pytest.raises(client.LenzaError, match="Не указаны"):
+        tools_read.lenza_get_messages_by_hashes([])

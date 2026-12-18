@@ -1,8 +1,15 @@
 openapi: 3.0.3
 info:
   title: Lenza Work API — эндпоинты, которых нет в официальном swagger
-  version: 1.1.0
+  version: 1.2.0
   description: >
+    UPDATE 2026-12-18: все методы этого файла (saveStatus — с неверным PUT)
+    появились в официальном swagger (docs/lenza_api_swagger.yaml). Файл
+    сохранён ради наблюдений, которых в официальной спеке нет: семантика
+    `users` в editProject, снятие исполнителя пункта чек-листа и т. п.
+    Официальная спека описывает `work.saveStatus` как PUT, но сервер
+    принимает только POST — верно описание ниже.
+
     Дополнение к docs/lenza_api_swagger.yaml: методы, отсутствующие в
     официальной спецификации. Сняты с трафика веб-клиента Lenza и проверены
     живыми вызовами против API. Здесь только то, чего нет в swagger, —
@@ -113,8 +120,10 @@ paths:
             example: '539763,539765'
         - name: closed
           in: query
-          required: false
-          description: id закрытых колонок через запятую
+          required: true
+          description: >
+            id закрытых колонок через запятую. Пустое значение сервер
+            отклоняет: `close is null`
           schema:
             type: string
             example: '539764'

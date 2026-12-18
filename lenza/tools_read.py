@@ -178,18 +178,27 @@ def lenza_get_messages(chat_hash: str, limit: int = 20,
 @mcp.tool()
 def lenza_search_messages(query: str, search_type: str = "MESSAGE",
                           chat_hash: str | None = None,
-                          limit: int = 20) -> dict:
+                          limit: int = 20,
+                          search_by_thread: bool | None = None) -> dict:
     """Поиск по тексту. search_type: MESSAGE|FILE|CONTACT|THREAD|ALL.
     chat_hash — ограничить конкретным чатом.
+    search_by_thread — учитывать ли треды при поиске внутри чата.
 
+    Для глобального поиска (без chat_hash) API требует минимум 3 символа.
     limit режется до 50 (поиск по всем чатам) или 100 (поиск внутри чата):
     выше API отвечает ошибкой.
     """
     if chat_hash:
         params = {"s": query,
                   "limit": client.clamp(limit, 20, MAX_SEARCH_IN_CHAT)}
+        if search_by_thread is not None:
+            params["searchByThread"] = str(bool(search_by_thread)).lower()
         data = client.get(f"/search/chat/{chat_hash}", params)
     else:
+        if len((query or "").strip()) < 3:
+            raise client.LenzaError(
+                "Для глобального поиска нужно минимум 3 символа (ограничение API)"
+            )
         params = {"s": query, "type": search_type,
                   "limit": client.clamp(limit, 20, MAX_SEARCH)}
         data = client.get("/search", params)
@@ -249,10 +258,26 @@ def lenza_get_contacts() -> list:
 
 
 @mcp.tool()
-def lenza_get_attachments(chat_hash: str, limit: int = 50) -> list:
-    """Файлы чата: имя, тип, размер, url, hash сообщения."""
-    data = client.get(f"/chat/{chat_hash}/attachments",
-                      {"limit": client.clamp(limit, 50, MAX_ATTACHMENTS)})
+def lenza_get_attachments(chat_hash: str, limit: int = 50,
+                          before: int | None = None,
+                          after: int | None = None,
+                          order: str | None = None) -> list:
+    """Файлы чата: имя, тип, размер, url, hash сообщения.
+
+    before / after — ID сообщения-якоря для ленты; order — ASC или DESC.
+    """
+    params = {"limit": client.clamp(limit, 50, MAX_ATTACHMENTS)}
+    if before is not None:
+        params["before"] = before
+    if after is not None:
+        params["after"] = after
+    if order:
+        order_up = order.upper()
+        if order_up not in ("ASC", "DESC"):
+            raise client.LenzaError(
+                f"order {order!r} неизвестен, ожидается: ASC, DESC")
+        params["order"] = order_up
+    data = client.get(f"/chat/{chat_hash}/attachments", params)
     files = [parsing.slim_file(f) for f in parsing.as_dicts(data)]
     return [f for f in files if f]
 
@@ -402,7 +427,68 @@ def lenza_get_who_read(message_hash: str) -> list:
 
 
 @mcp.tool()
-def lenza_get_chat_links(chat_hash: str, search: str | None = None) -> list:
-    """Ссылки, которыми делились в чате. search — подстрока."""
-    params = {"s": search} if search else None
-    return parsing.as_list(client.get(f"/chat/{chat_hash}/links", params))
+def lenza_get_chat_links(chat_hash: str, search: str | None = None,
+                         order: str | None = None) -> list:
+    """Ссылки, которыми делились в чате. search — подстрока, order — ASC/DESC."""
+    params = {}
+    if search:
+        params["s"] = search
+    if order:
+        order_up = order.upper()
+        if order_up not in ("ASC", "DESC"):
+            raise client.LenzaError(
+                f"order {order!r} неизвестен, ожидается: ASC, DESC")
+        params["order"] = order_up
+    return parsing.as_list(client.get(f"/chat/{chat_hash}/links", params or None))
+
+
+@mcp.tool()
+def lenza_search_messages_fast(query: str, scope: str | None = None,
+                               before: str | None = None,
+                               limit: int = 20, offset: int = 0) -> dict:
+    """Быстрый поиск сообщений и ответов тредов (GET /search/message-new).
+
+    query — строка поиска (минимум 3 символа).
+    scope: None (все чаты) или 'private' (только чаты вне серверов арены).
+    before — hash сообщения-курсора для следующей страницы.
+    """
+    q = (query or "").strip()
+    if len(q) < 3:
+        raise client.LenzaError("Для быстрого поиска нужно минимум 3 символа")
+    if scope is not None and scope != "private":
+        raise client.LenzaError(
+            f"scope {scope!r} неизвестен, ожидается: None или 'private'")
+
+    params = {
+        "s": q,
+        "limit": client.clamp(limit, 20, MAX_SEARCH),
+        "offset": max(0, int(offset)),
+    }
+    if scope:
+        params["scope"] = scope
+    if before:
+        params["before"] = before
+
+    data = client.get("/search/message-new", params)
+    if isinstance(data, dict):
+        msgs = data.get("messages")
+        if msgs is None:
+            msgs = data.get("items")
+        if msgs is None:
+            msgs = data.get("item")
+        out = {"messages": parsing.slim_messages(msgs)} if msgs is not None else {}
+        for k, v in data.items():
+            if k not in ("messages", "items", "item"):
+                out[k] = v
+        return out
+    return {"messages": parsing.slim_messages(parsing.as_dicts(data))}
+
+
+@mcp.tool()
+def lenza_get_messages_by_hashes(message_hashes: list[str]) -> list:
+    """Полные сообщения списком по их hash (одним запросом, порядок сохраняется)."""
+    hashes = [h for h in (message_hashes or []) if h]
+    if not hashes:
+        raise client.LenzaError("Не указаны hash сообщений")
+    data = client.get("/messages", {"ids": ",".join(hashes)})
+    return parsing.slim_messages(parsing.as_dicts(data))

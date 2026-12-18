@@ -88,32 +88,33 @@ def _raise_for_payload(data, resp, method, path):
 
 
 def request(method, path, *, params=None, json_body=None, data=None,
-            files=None, raw=False):
+            files=None, raw=False, retries=None):
     """Запрос к API. Возвращает содержимое поля `response` либо тело целиком.
 
-    Повторяет при 429/5xx и сетевых сбоях (config.RETRIES попыток).
-    raw=True — вернуть тело текстом как есть (не-JSON ответы вроде CSV
-    экспорта задач); ошибки HTTP разбираются как обычно.
+    Повторяет при 429/5xx и сетевых сбоях (config.RETRIES попыток, либо
+    указанное retries). raw=True — вернуть тело текстом как есть (не-JSON
+    ответы вроде CSV экспорта задач); ошибки HTTP разбираются как обычно.
     """
     url = f"{config.BASE_URL}{path}"
     headers = {"Content-Type": "application/json"} if json_body is not None else {}
     last_err = None
+    attempts = config.RETRIES if retries is None else max(1, int(retries))
 
-    for attempt in range(config.RETRIES):
+    for attempt in range(attempts):
         try:
             resp = _get_session().request(
                 method, url, params=params, json=json_body, data=data,
                 files=files, headers=headers, timeout=config.TIMEOUT)
         except requests.RequestException as e:
             last_err = LenzaError(f"Сетевая ошибка [{method} {path}]: {e}")
-            if attempt + 1 < config.RETRIES:
+            if attempt + 1 < attempts:
                 delay = config.BACKOFF_BASE * (2 ** attempt)
                 log.warning("%s %s: %s, повтор через %.1fс", method, path, e, delay)
                 time.sleep(delay)
                 continue
             raise last_err from e
 
-        if resp.status_code in _RETRY_STATUS and attempt + 1 < config.RETRIES:
+        if resp.status_code in _RETRY_STATUS and attempt + 1 < attempts:
             delay = config.BACKOFF_BASE * (2 ** attempt)
             retry_after = resp.headers.get("Retry-After")
             if retry_after:

@@ -29,7 +29,9 @@ from lenza import (
     tools_chats,
     tools_files,
     tools_messages,
+    tools_polls,
     tools_read,
+    tools_threads,
     tools_write,
 )
 
@@ -39,8 +41,8 @@ pytestmark = [
                        reason="нет токена: задайте LENZA_TOKEN или config.json"),
 ]
 
-# Канал, выделенный владельцем проекта под тесты записи.
-TEST_CHANNEL = "44fcc093-43d8-4f3c-8959-d1089f6604da"
+# Канал #️⃣ MCP Lenza, выделенный владельцем проекта под тесты записи.
+TEST_CHANNEL = "c6cf63d2-a1b3-43a3-8dcc-fe2898731f51"
 
 # Единственные, кого разрешено добавлять в тестовые чаты.
 ALLOWED_USERS = {
@@ -115,9 +117,12 @@ def temp_chat():
     stuck = []
     for h in created:
         try:
-            tools_chats.lenza_leave_chat(h)
-        except client.LenzaError as e:
-            stuck.append(f"{h}: {e}")
+            tools_chats.lenza_delete_chat(h)
+        except client.LenzaError:
+            try:
+                tools_chats.lenza_leave_chat(h)
+            except client.LenzaError as e:
+                stuck.append(f"{h}: {e}")
         finally:
             _WRITABLE.discard(h)
     # молчать нельзя: незамеченная неудачная уборка оставляет чаты в аккаунте
@@ -253,12 +258,12 @@ def test_unread_count_is_number():
 def test_search_respects_api_cap():
     """Дефект: limit выше потолка API давал HTTP 400 вместо усечения."""
     # важно только то, что запрос не отвергнут: limt усечён до потолка ручки
-    out = tools_read.lenza_search_messages("а", limit=500)
+    out = tools_read.lenza_search_messages("привет", limit=500)
     assert isinstance(out, dict) and "messages" in out, out
 
 
 # --------------------------------------------------------------------------
-# Запись. Только в Sandbox и в чаты, созданные фикстурой temp_chat.
+# Запись. Только в #️⃣ MCP Lenza и в чаты, созданные фикстурой temp_chat.
 # --------------------------------------------------------------------------
 
 def test_guard_blocks_foreign_chat():
@@ -439,3 +444,47 @@ def test_reaction_round_trip(writer):
     assert "👍" in emojis
     tools_write.lenza_remove_reaction(msg["hash"], "👍")
     assert "👍" not in {r["emoji"] for r in tools_messages.lenza_get_reactions(msg["hash"])}
+
+
+def test_delete_chat_removes_from_list(temp_chat):
+    chat = temp_chat("MCP автотест: удаление")
+    tools_chats.lenza_delete_chat(chat)
+    temp_chat.drop(chat)
+    hashes = {c["hash"] for c in tools_read.lenza_get_chats(limit=200)}
+    assert chat not in hashes, "удалённый чат остался в списке"
+
+
+def test_threads_and_fast_search(writer):
+    msg = writer(TEST_CHANNEL, "автотест: тред и быстрый поиск")
+    ans = tools_write.lenza_reply_in_thread(msg["hash"], "ответ в треде")
+    th = ans["thread_hash"]
+    try:
+        card = tools_threads.lenza_get_thread(th)
+        assert card.get("hash") == th
+        assert isinstance(tools_threads.lenza_get_threads(limit=5), list)
+        assert isinstance(tools_threads.lenza_get_unread_threads(), dict)
+        assert isinstance(tools_threads.lenza_get_chat_threads(TEST_CHANNEL), list)
+        assert tools_threads.lenza_subscribe_thread(th, True)["subscribed"] is True
+    finally:
+        tools_write.lenza_cancel_message(ans["message"]["hash"])
+
+    found = tools_read.lenza_search_messages_fast("автотест", limit=5)
+    assert isinstance(found.get("messages"), list)
+    batch = tools_read.lenza_get_messages_by_hashes([msg["hash"]])
+    assert len(batch) == 1 and batch[0]["hash"] == msg["hash"]
+
+
+def test_poll_lifecycle(writer):
+    created = tools_polls.lenza_create_poll(
+        TEST_CHANNEL, "Автотест опрос?", ["Да", "Нет"], is_anonymous=False,
+    )
+    m_hash = created["hash"]
+    writer.track(m_hash)
+    poll = tools_polls.lenza_get_poll(m_hash)
+    opts = poll.get("options") or []
+    assert len(opts) == 2
+    tools_polls.lenza_vote_poll(m_hash, [opts[0]["id"]])
+    voters = tools_polls.lenza_get_poll_voters(m_hash, opts[0]["id"])
+    assert len(voters) >= 1
+    closed = tools_polls.lenza_close_poll(m_hash)
+    assert closed.get("closed") is True
