@@ -279,8 +279,9 @@ API, можно запросить и 500 сообщений. Глубина о�
 ## Найденные особенности API
 
 Официальная документация API: https://api.lenzaos.com/doc
-(локальная копия swagger — `docs/lenza_api_swagger.yaml`). Эндпоинты, которых
-в официальной спеке нет, описаны в `docs/lenza_api_undocumented.yaml`.
+(локальная копия swagger — `docs/lenza_api_swagger.yaml`, синхронизирована
+2026-12-18). Эндпоинты, которых в официальной спеке нет или которые описаны в ней
+неточно, — в `docs/lenza_api_undocumented.yaml`.
 
 - `/user` и `/chat/get` возвращают `{created:[...]}`, не плоский массив.
 - Пагинация сообщений (`/message/{hash}/prev|next|current`) возвращает `{item:[...]}`.
@@ -309,12 +310,18 @@ API, можно запросить и 500 сообщений. Глубина о�
   `settings`, своя роль — в `role`.
 - `lenza_create_chat` возвращает `chat_hash`, а не `hash`. Повторный выход из
   покинутого чата даёт `CHAT_0163 not access`.
-- **Work: создание и редактирование задач не документированы** — это dot-методы
-  `work.addWork` (status_id обязателен), `work.editWork`, `work.addTag`,
-  `work.delTag`, `work.addChecklist`, `work.addProject`, `work.addSpace`,
-  найдены пробами. Время у задач — секунды Unix (у сообщений — микросекунды).
+- **Work: dot-методы задач** — `work.addWork` (status_id обязателен),
+  `work.editWork`, `work.addTag`, `work.delTag`, `work.addChecklist`,
+  `work.addProject`, `work.addSpace`. Изначально найдены пробами; после июля 2026
+  есть в официальном swagger. Время у задач — секунды Unix (у сообщений —
+  микросекунды).
+- **Swagger местами указывает не тот HTTP-метод** (проверено 2026-12-18):
+  `work.editWork` и `work.saveStatus` описаны как PUT, но сервер принимает
+  только POST (на PUT — `OTHER_0002 Not found method`). В спеке
+  `work.addCheckList` с заглавной L; сервер принимает оба написания.
 - **Work: участники проекта, колонки и чек-листы — методы, снятые с трафика
-  веб-клиента** (в swagger их нет, описаны в `docs/lenza_api_undocumented.yaml`):
+  веб-клиента** (теперь есть и в официальном swagger; наблюдения о поведении —
+  в `docs/lenza_api_undocumented.yaml`):
   `PUT /work.editProject` (`users` — JSON-список, заменяет состав целиком),
   `DELETE /work.deleteProjectUser`, `POST /work.saveStatus` (фиксирует порядок
   колонок; без него новая колонка имеет order=0 и не видна в GUI),
@@ -330,6 +337,11 @@ API, можно запросить и 500 сообщений. Глубина о�
 - `/work/event/group` фактически требует `type` (NEW/SNOOZE/DELETE): default
   из спеки на сервере не срабатывает (WORK_0084).
 - `/work/project/{id}/export` отдаёт не JSON, а готовый CSV (разделитель «;»).
+- `work.saveStatus` отклоняет пустой `closed` (`close is null`): параметр
+  фактически обязателен.
+- `PUT /chat/{hash}/title` и `PUT /chat/{hash}/description` (на них работают
+  `lenza_set_chat_title` / `lenza_set_chat_description`) в swagger помечены
+  deprecated.
 - Тред комментариев задачи создаётся автоматически вместе с задачей.
 
 ## Тесты
